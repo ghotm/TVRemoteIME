@@ -95,9 +95,12 @@ public final class HidKeyboard {
                 if (gap < 30) {
                     try { Thread.sleep(30 - gap); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 }
-                s.write(down.toString() + "\n");
+                // 必须用 byte[] 重载：AdbStream.write(String) 会在内容后追加 NUL 字节，
+                // hid 的 BufferedReader.readLine() 会连 NUL 一起读入导致 JSON 解析失败
+                // （"Error reading in object, ignoring."），所有报告会被静默丢弃。
+                s.write((down.toString() + "\n").getBytes("UTF-8"));
                 try { Thread.sleep(25); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-                s.write(up.toString() + "\n");
+                s.write((up.toString() + "\n").getBytes("UTF-8"));
                 lastReportAt = System.currentTimeMillis();
             }
             return true;
@@ -166,7 +169,8 @@ public final class HidKeyboard {
                 JSONArray desc = new JSONArray();
                 for (int b : REPORT_DESCRIPTOR) desc.put(b);
                 cmd.put("descriptor", desc);
-                s.write(cmd.toString() + "\n");
+                // 同样必须用 byte[] 重载避免 write(String) 追加 NUL 字节破坏 JSON 解析
+                s.write((cmd.toString() + "\n").getBytes("UTF-8"));
             } catch (Exception e) {
                 // 注册写失败时关闭流，避免 hid 进程残留、多个虚拟键盘叠加
                 try { s.close(); } catch (Exception ignored) { }

@@ -478,3 +478,7 @@ img { max-width: 100%; }
 	background: var(--c-primary-soft, #E0F2FE); color: var(--c-primary-dark, #075985);
 	font-size: 16px; font-weight: 700;
 }
+
+.tv-kb-seg { display: inline-flex; border: 2px solid #9ECDE8; border-radius: 999px; overflow: hidden; background: #fff; }
+.tv-kb-seg-btn { min-height: 36px; padding: 4px 16px; border: none; background: #fff; color: var(--c-text-2, #42566a); font-size: 15px; font-weight: 700; cursor: pointer; }
+.tv-kb-seg-btn.active { background: var(--c-primary); color: #fff; }

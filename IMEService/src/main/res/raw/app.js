@@ -85,6 +85,8 @@
       // 连续点击时通过 Promise 链串行发送，保证输入顺序与点击顺序一致。
       var kbShift = ref(false);
       var kbCaps = ref(false);
+      // 键盘模式：native=直接输入（IME/普通按键，默认）；hid=虚拟 HID 键盘（真实组合键）
+      var kbMode = ref('native');
       var kbSendChain = Promise.resolve();
 
       // 可单键发送的基础字符 -> Android KeyEvent 键值（小写字母/数字/基础符号）
@@ -184,6 +186,46 @@
           return api.post('/keycombined', { code: code, modifiers: (modifiers || []).join(',') }, { silent: true });
         });
       }
+      // 组合键（虚拟 HID 键盘）发送一段组合：Shift 等上档字符优先用 /text 直接补字，
+      // 避免 HID 路径不可用时字符丢失；其余修饰组合交给 /keycombined（失败会由后端回退单键）。
+      // 表情/上档符号 -> 基础键字符（用于 /keycombined 的 keycode 换算）
+      var KB_SHIFT_BASE = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0',
+        '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';', '"': "'", '<': ',', '>': '.', '?': '/', '~': '`' };
+      function kbKeyCodeOfChar(ch) {
+        // 上档符号优先映射到基础键（配合 shift 修饰），如 '@'->'2'；避免命中 KB_CHAR_CODES 的 @/#/*/+ 单键值
+        var base = KB_SHIFT_BASE[ch];
+        if (base && KB_CHAR_CODES[base] !== undefined) return KB_CHAR_CODES[base];
+        if (KB_CHAR_CODES[ch] !== undefined) return KB_CHAR_CODES[ch];
+        var lc = ch.toLowerCase();
+        if (KB_CHAR_CODES[lc] !== undefined) return KB_CHAR_CODES[lc];
+        return undefined;
+      }
+      function kbSendHidChar(ch, modifiers) {
+        if (!ch) return;
+        if (!modifiers || modifiers.length === 0) { kbSendChar(ch); return; }
+        // 只有 Shift/Caps 相关的上档字符：commitText 能准确输入大小写与符号
+        var onlyShift = modifiers.length === 1 && modifiers[0] === 'shift';
+        if (onlyShift) {
+          kbEnqueue(function () { return api.post('/text', { text: ch }, { silent: true }); });
+          return;
+        }
+        // /keycombined 需要 Android 数字 keycode；上档符号需以基础键 + shift 修饰发送
+        var code = kbKeyCodeOfChar(ch);
+        if (code === undefined) {
+          kbEnqueue(function () { return api.post('/text', { text: ch }, { silent: true }); });
+          return;
+        }
+        kbSendCombo(code, modifiers);
+      }
+      // 原生模式：字符用 /text（IME commitText，支持大小写/上档符号），功能键与方向键用 /key
+      function kbSendNativeChar(ch, shiftOnly) {
+        if (!ch) return;
+        if (shiftOnly) {
+          kbEnqueue(function () { return api.post('/text', { text: ch }, { silent: true }); });
+        } else {
+          kbSendChar(ch);
+        }
+      }
 
       function kbKeyPress(k) {
         if (!k) return;
@@ -213,26 +255,32 @@
               var si = m.indexOf('shift');
               if (si >= 0) m.splice(si, 1);
             }
-            kbSendCombo(KB_CHAR_CODES[k.b], m);
+            if (kbMode.value === 'native') {
+              kbSendNativeChar(upper ? k.b.toUpperCase() : k.b, true);
+            } else {
+              kbSendHidChar(upper ? k.b.toUpperCase() : k.b, m);
+            }
             kbClearLocks();
             return;
           }
-          // 符号：Shift 且有上档字符时发 Shift+基础键（HID/系统按 Shift 产生上档符号）
+          // 符号：先决定实际要输出的字符（Shift 且有上档字符时取上档）；否则输出基础字符
           var m2 = mods.slice();
           var validShift = m2.indexOf('shift') >= 0 && !!k.s;
           if (m2.indexOf('shift') >= 0 && !k.s) m2.splice(m2.indexOf('shift'), 1);
-          if (m2.length > 0) {
-            kbSendCombo(KB_CHAR_CODES[k.b], m2);
-          } else if (KB_CHAR_CODES[validShift ? k.s : k.b] !== undefined) {
-            kbSendCombo(KB_CHAR_CODES[validShift ? k.s : k.b], []);
+          var outChar = validShift ? k.s : k.b;
+          if (kbMode.value === 'native') {
+            // 直接输入模式：用 /text 精确提交字符（支持上档符号与大小写）
+            kbSendNativeChar(outChar, true);
+          } else if (m2.length > 0 || validShift) {
+            kbSendHidChar(outChar, m2);
           } else {
-            kbSendChar(validShift ? k.s : k.b);
+            kbSendChar(outChar);
           }
           kbClearLocks();
           return;
         }
         if (k.kind === 'key' && k.code) {
-          if (hasMod) kbSendCombo(k.code, mods);
+          if (hasMod && kbMode.value === 'hid') kbSendCombo(k.code, mods);
           else kbSendCode(k.code);
           kbClearLocks();
         }
@@ -302,7 +350,7 @@
         kbFuncGroups: kbFuncGroups, kbMainRows: kbMainRows, kbNavKeys: kbNavKeys, kbNumpadKeys: kbNumpadKeys,
         kbShift: kbShift, kbCaps: kbCaps, kbCtrl: kbCtrl, kbAlt: kbAlt, kbWin: kbWin,
         kbHasLocks: kbHasLocks, kbModLabel: kbModLabel,
-        kbKeyPress: kbKeyPress, kbKeyClass: kbKeyClass, kbGridStyle: kbGridStyle
+        kbKeyPress: kbKeyPress, kbKeyClass: kbKeyClass, kbGridStyle: kbGridStyle, kbMode: kbMode
       };
     },
     template:
@@ -346,8 +394,14 @@
       '      </tv-card>' +
       '    </div>' +
       '  </div>' +
-      '  <tv-card class="tv-kb-card" title="虚拟键盘" icon="Grid">' +
-      '    <p class="tv-hint-text tv-kb-tip">完整 109 键布局，点击按键直接发送到电视。Ctrl / Alt / Win / Shift 点击后锁定高亮，再点其它键即发送组合键（如 Ctrl+C）；发送后自动解除锁定。Caps 可锁定大写。</p>' +
+      '  <tv-card class="tv-kb-card" title="虚拟键盘（完整 109 键）" icon="Grid">' +
+      '    <template #extra>' +
+      '      <span class="tv-kb-seg">' +
+      '        <button type="button" class="tv-kb-seg-btn" :class="{ active: kbMode === \'native\' }" @click="kbMode = \'native\'">直接输入</button>' +
+      '        <button type="button" class="tv-kb-seg-btn" :class="{ active: kbMode === \'hid\' }" @click="kbMode = \'hid\'">组合键</button>' +
+      '      </span>' +
+      '    </template>' +
+      '    <p class="tv-hint-text tv-kb-tip">点击按键直接发送到电视（无需再点发送）。「直接输入」走系统输入法/按键通道；「组合键」走虚拟 HID 键盘，支持 Ctrl+C、Alt+Tab 等。Ctrl / Alt / Win / Shift 点击后锁定高亮，再点其它键发送组合，发送后自动解除；Caps 可锁定大写。</p>' +
       '    <div v-if="kbHasLocks()" class="tv-kb-modbar">已锁定修饰键：<b>{{ kbModLabel() }}</b> — 点击任意主键发送组合键</div>' +
       '    <div class="tv-kb-board-wrap">' +
       '      <div class="tv-kb-board">' +
