@@ -105,16 +105,19 @@ public class InputRequestProcesser implements RequestProcesser {
             }
         }
         int usage = com.android.tvremoteime.adb.HidKeyMap.usageOf(keyCode);
-        // 修饰键本身单独按（没有主键）：发 modifier-only 报告
+        // 修饰键本身单独按（没有主键）：发 modifier-only 报告。
+        // 若 keyCode 本身是修饰键（无其余修饰键），则先作为自修饰键处理，不再走下方无映射回退。
+        boolean selfModifierOnly = false;
         if (modifier == 0) {
             int selfMod = com.android.tvremoteime.adb.HidKeyMap.modifierOf(keyCode);
             if (selfMod != 0) {
                 modifier = selfMod;
                 usage = 0;
+                selfModifierOnly = true;
             }
         }
-        // 无 HID 映射键（主页/返回/音量/静音/菜单/* 等）：丢弃修饰键，回退普通单键通道
-        if (usage == 0 && modifier == 0) {
+        // 无 HID 映射键（主页/返回/音量/静音/菜单/* 等）：无论是否锁定修饰键，都丢弃修饰键回退普通单键通道
+        if (usage == 0 && !selfModifierOnly) {
             RemoteServer.DataReceiver fallbackReceiver = remoteServer.getDataReceiver();
             if (fallbackReceiver != null && keyCode != 0) {
                 fallbackReceiver.onKeyEventReceived(String.valueOf(keyCode), IMEService.KEY_ACTION_PRESSED);

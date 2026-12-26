@@ -129,13 +129,20 @@ public final class HidKeyboard {
      */
     private boolean ensureReady(Context context) {
         AdbStream s;
+        AdbStream old;
         synchronized (this) {
             if (isReady()) return true;
             if (connecting) return false;
             connecting = true;
+            // 同一临界区内清掉旧流状态，避免并发 send() 在 reset(null) 之前拿到旧流
+            old = stream;
+            stream = null;
+            ready = false;
+        }
+        if (old != null) {
+            try { old.close(); } catch (Exception ignored) { }
         }
         try {
-            reset(null);
             // 仅当 ADB 已连接时才建立流：未连接时不在这里阻塞等待授权（最长 10 分钟），
             // 触发后台建连（若尚未连接）并快速失败，让调用方回退到普通 /key 通道。
             if (!AdbUtil.isConnectedNow(context)) {
