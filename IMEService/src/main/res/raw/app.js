@@ -68,7 +68,6 @@
         if (e.type === 'touchstart') e.preventDefault(); // 阻止合成 mouse 事件导致双发
         suppressClickUntil = Date.now() + 600;
         sendKeyAction(code, 1);
-        if (kbFocused.value && (code === 19 || code === 20 || code === 21 || code === 22 || code === 23)) kbOnDpad(code);
       }
       function onKeyUp(e, code) {
         if (e.type === 'touchend') e.preventDefault();
@@ -80,86 +79,124 @@
       }
       function onTap(code) {
         sendKey(code);
-        if (kbFocused.value && (code === 19 || code === 20 || code === 21 || code === 22 || code === 23)) kbOnDpad(code);
       } // 单击类控制键（返回/菜单/音量等）
 
-      // ---------- 虚拟键盘（与电视端键盘一致：底部网格布局，用方向键在按键间移动、按「确定」输入）----------
-      // 电视端无法输入中文时，也可以用方向遥控在 TV 屏幕上对着本键盘移动光标选字
-      // 布局：每个按键有 (row, col)，光标位置为 {row, col}，随电视发送的方向键同步移动。
-      var kbLayout = ref('en');
+      // ---------- 虚拟键盘：完整 109 键布局；点击按键直接发送到电视（无需发送按钮） ----------
+      // 连续点击时通过 Promise 链串行发送，保证输入顺序与点击顺序一致。
       var kbShift = ref(false);
-      var kbCursor = reactive({ row: 0, col: 0 });
-      var kbLayouts = {
-        en: [
-          ['q','w','e','r','t','y','u','i','o','p'],
-          ['a','s','d','f','g','h','j','k','l'],
-          ['SHIFT','z','x','c','v','b','n','m','DEL'],
-          ['NUM','空格','_','-','.','@','SEND']
-        ],
-        num: [
-          ['1','2','3','4','5','6','7','8','9','0'],
-          ['!','@','#','$','%','^','&','*','(',')'],
-          ['-','_','+','=','/',':',';',',','.','?'],
-          ['ABC','空格','DEL','SEND']
-        ]
-      };
-      function kbRows() { return kbLayouts[kbLayout.value] || kbLayouts.en; }
-      function kbCellText(ch) {
-        if (ch === 'SHIFT') return '大写';
-        if (ch === 'DEL') return '退格';
-        if (ch === 'NUM') return '数字';
-        if (ch === 'ABC') return '字母';
-        if (ch === 'SEND') return '发送到电视';
-        if (ch === '空格') return '空格';
-        return kbShift.value ? ch.toUpperCase() : ch;
-      }
-      function kbClampCursor() {
-        var rows = kbRows();
-        if (kbCursor.row >= rows.length) kbCursor.row = rows.length - 1;
-        if (kbCursor.row < 0) kbCursor.row = 0;
-        var cols = rows[kbCursor.row].length;
-        if (kbCursor.col >= cols) kbCursor.col = cols - 1;
-        if (kbCursor.col < 0) kbCursor.col = 0;
-      }
-      function kbMoveCursor(dr, dc) {
-        kbClampCursor();
-        var rows = kbRows();
-        kbCursor.row = Math.min(rows.length - 1, Math.max(0, kbCursor.row + dr));
-        kbCursor.col = Math.min(rows[kbCursor.row].length - 1, Math.max(0, kbCursor.col + dc));
-      }
-      function kbPressCurrent() {
-        kbClampCursor();
-        var rows = kbRows();
-        var ch = rows[kbCursor.row][kbCursor.col];
-        kbPress(ch);
-      }
-      function kbPress(ch) {
-        if (ch === 'SHIFT') { kbShift.value = !kbShift.value; return; }
-        if (ch === 'NUM') { kbLayout.value = 'num'; kbCursor.row = 0; kbCursor.col = 0; return; }
-        if (ch === 'ABC') { kbLayout.value = 'en'; kbCursor.row = 0; kbCursor.col = 0; return; }
-        if (ch === 'DEL') { kbBackspace(); return; }
-        if (ch === 'SEND') { submitText(); return; }
-        if (ch === '空格') { text.value = (text.value || '') + ' '; return; }
-        text.value = (text.value || '') + (kbShift.value ? String(ch).toUpperCase() : ch);
-        kbShift.value = false;
-      }
-      function kbBackspace() {
-        var v = text.value || '';
-        text.value = v.length ? v.slice(0, -1) : '';
-      }
-      function kbClear() { text.value = ''; }
-      function kbSetLayout(l) { kbLayout.value = l; kbCursor.row = 0; kbCursor.col = 0; kbShift.value = false; }
+      var kbCaps = ref(false);
+      var kbSendChain = Promise.resolve();
 
-      // 电视方向键/hover 也能移动键盘光标：方向控制键调用 onTap 时先处理光标
-      var kbFocused = ref(true);
-      function kbOnDpad(code) {
-        if (!kbFocused.value) return false;
-        if (code === 19) { kbMoveCursor(-1, 0); return true; }
-        if (code === 20) { kbMoveCursor(1, 0); return true; }
-        if (code === 21) { kbMoveCursor(0, -1); return true; }
-        if (code === 22) { kbMoveCursor(0, 1); return true; }
-        if (code === 23) { kbPressCurrent(); return true; }
-        return false;
+      // 可单键发送的基础字符 -> Android KeyEvent 键值（小写字母/数字/基础符号）
+      var KB_CHAR_CODES = {
+        '0': 7, '1': 8, '2': 9, '3': 10, '4': 11, '5': 12, '6': 13, '7': 14, '8': 15, '9': 16,
+        'a': 29, 'b': 30, 'c': 31, 'd': 32, 'e': 33, 'f': 34, 'g': 35, 'h': 36, 'i': 37, 'j': 38,
+        'k': 39, 'l': 40, 'm': 41, 'n': 42, 'o': 43, 'p': 44, 'q': 45, 'r': 46, 's': 47, 't': 48,
+        'u': 49, 'v': 50, 'w': 51, 'x': 52, 'y': 53, 'z': 54,
+        '-': 69, '=': 70, '[': 71, ']': 72, '\\': 73, ';': 74, "'": 75, '/': 76, ',': 55, '.': 56, '`': 68,
+        '+': 81, '*': 17, '@': 77, '#': 18
+      };
+      function kbEnqueue(fn) {
+        kbSendChain = kbSendChain.then(fn, fn).catch(function () { });
+      }
+      function kbSendCode(code) {
+        kbEnqueue(function () { return api.post('/key', { code: code }, { silent: true }); });
+      }
+      function kbSendChar(ch) {
+        if (!ch) return;
+        if (KB_CHAR_CODES[ch] !== undefined) {
+          kbSendCode(KB_CHAR_CODES[ch]);
+        } else {
+          // 上档符号（! $ % 等）没有单独键值，改由 /text 直接提交字符
+          kbEnqueue(function () { return api.post('/text', { text: ch }, { silent: true }); });
+        }
+      }
+      // 字符键：b=基础字符，s=Shift 上档字符（字母自动大写）
+      function ck(b, s, w) {
+        return { kind: 'char', b: b, s: s || null, top: s || '', main: /[a-z]/.test(b) ? b.toUpperCase() : b, w: w || 4 };
+      }
+      function fk(label, code) { return { kind: 'key', label: label, main: label, code: code }; }
+      function sk(label, action, w) { return { kind: 'action', action: action, label: label, main: label, w: w }; }
+      function npc(b, r, c, rs, cs) { return { kind: 'char', b: b, s: null, top: '', main: b, r: r, c: c, rs: rs || 1, cs: cs || 1 }; }
+      function npk(label, code, r, c, rs, cs) { return { kind: 'key', main: label, code: code, r: r, c: c, rs: rs || 1, cs: cs || 1 }; }
+
+      // 功能键行：Esc + F1-F12 + Print/Scroll/Pause + 5 个电视常用键（共 21 键）
+      var kbFuncGroups = [
+        [fk('Esc', 111)],
+        [fk('F1', 131), fk('F2', 132), fk('F3', 133), fk('F4', 134)],
+        [fk('F5', 135), fk('F6', 136), fk('F7', 137), fk('F8', 138)],
+        [fk('F9', 139), fk('F10', 140), fk('F11', 141), fk('F12', 142)],
+        [fk('Print', 120), fk('Scroll', 116), fk('Pause', 121)],
+        [fk('音量+', 24), fk('音量-', 25), fk('静音', 164), fk('主页', 3), fk('返回', 4)]
+      ];
+
+      // 主键区 5 行（每行 60 列网格，宽按 4 列 = 1 键位）
+      var kbMainRows = [
+        [ck('`', '~'), ck('1', '!'), ck('2', '@'), ck('3', '#'), ck('4', '$'), ck('5', '%'), ck('6', '^'), ck('7', '&'), ck('8', '*'), ck('9', '('), ck('0', ')'), ck('-', '_'), ck('=', '+'), { kind: 'key', label: '退格', main: '退格', code: 67, w: 8 }],
+        [{ kind: 'key', label: 'Tab', main: 'Tab', code: 61, w: 6 }, ck('q'), ck('w'), ck('e'), ck('r'), ck('t'), ck('y'), ck('u'), ck('i'), ck('o'), ck('p'), ck('[', '{'), ck(']', '}'), ck('\\', '|', 6)],
+        [sk('Caps', 'caps', 7), ck('a'), ck('s'), ck('d'), ck('f'), ck('g'), ck('h'), ck('j'), ck('k'), ck('l'), ck(';', ':'), ck("'", '"'), { kind: 'key', label: 'Enter', main: 'Enter', code: 66, w: 9 }],
+        [sk('Shift', 'shift', 9), ck('z'), ck('x'), ck('c'), ck('v'), ck('b'), ck('n'), ck('m'), ck(',', '<'), ck('.', '>'), ck('/', '?'), sk('Shift', 'shift', 11)],
+        [{ kind: 'key', label: 'Ctrl', main: 'Ctrl', code: 113, w: 5 }, { kind: 'key', label: 'Win', main: 'Win', code: 117, w: 5 }, { kind: 'key', label: 'Alt', main: 'Alt', code: 57, w: 5 }, { kind: 'key', label: '空格', main: '空格', code: 62, w: 25 }, { kind: 'key', label: 'Alt', main: 'Alt', code: 58, w: 5 }, { kind: 'key', label: 'Win', main: 'Win', code: 118, w: 5 }, { kind: 'key', label: '菜单', main: '菜单', code: 82, w: 5 }, { kind: 'key', label: 'Ctrl', main: 'Ctrl', code: 114, w: 5 }]
+      ];
+
+      // 编辑键区 + 方向键（10 键）
+      var kbNavKeys = [
+        { kind: 'key', main: 'Insert', code: 124, r: 1, c: 1 },
+        { kind: 'key', main: 'Home', code: 122, r: 1, c: 2 },
+        { kind: 'key', main: 'PageUp', code: 92, r: 1, c: 3 },
+        { kind: 'key', main: 'Delete', code: 112, r: 2, c: 1 },
+        { kind: 'key', main: 'End', code: 123, r: 2, c: 2 },
+        { kind: 'key', main: 'PageDn', code: 93, r: 2, c: 3 },
+        { kind: 'key', main: '↑', code: 19, r: 4, c: 2 },
+        { kind: 'key', main: '←', code: 21, r: 5, c: 1 },
+        { kind: 'key', main: '↓', code: 20, r: 5, c: 2 },
+        { kind: 'key', main: '→', code: 22, r: 5, c: 3 }
+      ];
+
+      // 小键盘区（17 键）
+      var kbNumpadKeys = [
+        npk('Num', 143, 1, 1), npc('/', 1, 2), npc('*', 1, 3), npc('-', 1, 4),
+        npc('7', 2, 1), npc('8', 2, 2), npc('9', 2, 3), npk('+', 81, 2, 4, 2, 1),
+        npc('4', 3, 1), npc('5', 3, 2), npc('6', 3, 3),
+        npc('1', 4, 1), npc('2', 4, 2), npc('3', 4, 3), npk('Enter', 66, 4, 4, 2, 1),
+        npc('0', 5, 1, 1, 2), npc('.', 5, 3)
+      ];
+
+      function kbKeyPress(k) {
+        if (!k) return;
+        if (k.kind === 'action') {
+          if (k.action === 'shift') kbShift.value = !kbShift.value;
+          else if (k.action === 'caps') kbCaps.value = !kbCaps.value;
+          return;
+        }
+        if (k.kind === 'char') {
+          var isLetter = /^[a-z]$/.test(k.b);
+          var ch;
+          if (isLetter) {
+            ch = (kbCaps.value !== kbShift.value) ? k.b.toUpperCase() : k.b;
+            if (kbShift.value) kbShift.value = false;
+          } else {
+            ch = (kbShift.value && k.s) ? k.s : k.b;
+            if (kbShift.value && k.s) kbShift.value = false;
+          }
+          kbSendChar(ch);
+          return;
+        }
+        if (k.kind === 'key' && k.code) kbSendCode(k.code);
+      }
+      function kbKeyClass(k) {
+        if (k && k.kind === 'action') {
+          if (k.action === 'shift' && kbShift.value) return 'on';
+          if (k.action === 'caps' && kbCaps.value) return 'on';
+        }
+        if (k && k.kind === 'key' && k.code === 66) return 'npk-sm';
+        return '';
+      }
+      function kbGridStyle(k) {
+        return {
+          gridRow: k.r + ' / span ' + (k.rs || 1),
+          gridColumn: k.c + ' / span ' + (k.cs || 1)
+        };
       }
 
       function submitText() {
@@ -195,8 +232,8 @@
       return {
         text: text, sending: sending, onKeyDown: onKeyDown, onKeyUp: onKeyUp, onKeyClick: onKeyClick,
         onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput,
-        kbLayout: kbLayout, kbShift: kbShift, kbCursor: kbCursor, kbLayouts: kbLayouts, kbRows: kbRows, kbCellText: kbCellText,
-        kbPress: kbPress, kbBackspace: kbBackspace, kbClear: kbClear, kbSetLayout: kbSetLayout, kbFocused: kbFocused, kbOnDpad: kbOnDpad
+        kbFuncGroups: kbFuncGroups, kbMainRows: kbMainRows, kbNavKeys: kbNavKeys, kbNumpadKeys: kbNumpadKeys,
+        kbKeyPress: kbKeyPress, kbKeyClass: kbKeyClass, kbGridStyle: kbGridStyle
       };
     },
     template:
@@ -238,28 +275,36 @@
       '        </div>' +
       '        <p class="tv-hint-text">提示：文字输入需要电视上已把「小盒精灵」设为当前输入法，且光标停在输入框里。</p>' +
       '      </tv-card>' +
-      '      <tv-card title="虚拟键盘" icon="Grid">' +
-      '        <div class="tv-kb-head">' +
-      '          <span class="tv-hint-text">用鼠标/手指点击按键，或用电视方向键「上/下/左/右」移动光标、「确定」输入（与电视端键盘一致）</span>' +
-      '          <label class="tv-kb-focus"><input type="checkbox" v-model="kbFocused"/> 方向键控制键盘光标</label>' +
-      '        </div>' +
-      '        <div class="tv-kb-layouts">' +
-      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'en\' }" @click="kbSetLayout(\'en\')">字母</button>' +
-      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'num\' }" @click="kbSetLayout(\'num\')">数字符号</button>' +
-      '        </div>' +
-      '        <div class="tv-kb-grid-wrap">' +
-      '          <div v-for="(row, ri) in kbRows()" :key="\'row\' + ri" class="tv-kb-row">' +
-      '            <button v-for="(ch, ci) in row" :key="ch + ci" type="button" class="tv-kb-key" :class="{ focused: kbCursor.row === ri && kbCursor.col === ci, wide: ch === \'SHIFT\' || ch === \'SEND\' || ch === \'空格\', send: ch === \'SEND\' }" @click="kbCursor.row = ri; kbCursor.col = ci; kbPress(ch)" @mouseenter="kbCursor.row = ri; kbCursor.col = ci">{{ kbCellText(ch) }}</button>' +
-      '          </div>' +
-      '        </div>' +
-      '        <div class="tv-kb-actions">' +
-      '          <el-button size="large" @click="kbBackspace">退格</el-button>' +
-      '          <el-button size="large" @click="kbClear">清空</el-button>' +
-      '          <el-button size="large" type="primary" @click="submitText">发送到电视</el-button>' +
-      '        </div>' +
-      '      </tv-card>' +
       '    </div>' +
       '  </div>' +
+      '  <tv-card class="tv-kb-card" title="虚拟键盘" icon="Grid">' +
+      '    <p class="tv-hint-text tv-kb-tip">完整 109 键布局，点击任意按键即直接发送到电视（无需再点发送）。Shift 可切换上档字符，Caps 可锁定大写。</p>' +
+      '    <div class="tv-kb-board-wrap">' +
+      '      <div class="tv-kb-board">' +
+      '        <div class="tv-kb-fnrow">' +
+      '          <div class="tv-kb-fgroup" v-for="(g, gi) in kbFuncGroups" :key="\'fg\' + gi">' +
+      '            <button v-for="(k, ki) in g" :key="k.label + ki" type="button" class="tv-kb-key tv-kb-fkey" @click="kbKeyPress(k)">{{ k.main }}</button>' +
+      '          </div>' +
+      '        </div>' +
+      '        <div class="tv-kb-body">' +
+      '          <div class="tv-kb-main">' +
+      '            <div class="tv-kb-row" v-for="(row, ri) in kbMainRows" :key="\'mr\' + ri">' +
+      '              <button v-for="(k, ki) in row" :key="ki" type="button" class="tv-kb-key" :class="kbKeyClass(k)" :style="{ gridColumn: \'span \' + k.w }" @click="kbKeyPress(k)">' +
+      '                <span v-if="k.top" class="tv-kb-sub">{{ k.top }}</span>' +
+      '                <span class="tv-kb-main-char">{{ k.main }}</span>' +
+      '              </button>' +
+      '            </div>' +
+      '          </div>' +
+      '          <div class="tv-kb-nav">' +
+      '            <button v-for="(k, ki) in kbNavKeys" :key="\'nv\' + ki" type="button" class="tv-kb-key tv-kb-navkey" :style="kbGridStyle(k)" @click="kbKeyPress(k)">{{ k.main }}</button>' +
+      '          </div>' +
+      '          <div class="tv-kb-numpad">' +
+      '            <button v-for="(k, ki) in kbNumpadKeys" :key="\'np\' + ki" type="button" class="tv-kb-key tv-kb-npk" :class="kbKeyClass(k)" :style="kbGridStyle(k)" @click="kbKeyPress(k)">{{ k.main }}</button>' +
+      '          </div>' +
+      '        </div>' +
+      '      </div>' +
+      '    </div>' +
+      '  </tv-card>' +
       '</div>'
   });
 

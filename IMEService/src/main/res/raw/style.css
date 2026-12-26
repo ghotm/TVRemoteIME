@@ -439,27 +439,34 @@ img { max-width: 100%; }
 	.tv-file-item .tv-file-btns { flex: 1 1 100%; justify-content: flex-end; }
 }
 
-/* ---------- 输入遥控：虚拟键盘（电视端风格：横向按键行 + 方向键光标高亮） ---------- */
-.tv-kb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.tv-kb-focus { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--c-text-2, #42566a); cursor: pointer; }
-.tv-kb-layouts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.tv-kb-tab { min-height: 40px; padding: 6px 14px; border: 2px solid var(--c-border); border-radius: 999px; background: #fff; font-size: 15px; font-weight: 600; color: var(--c-text-2, #42566a); cursor: pointer; }
-.tv-kb-tab.active { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
-.tv-kb-grid-wrap { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 14px; background: #EAF6FD; border: 2px solid #9ECDE8; }
-.tv-kb-row { display: flex; gap: 6px; justify-content: center; }
+/* ---------- 输入遥控：虚拟键盘（完整 109 键标准布局；点击即发送） ---------- */
+.tv-kb-tip { margin: 0 0 10px; }
+.tv-kb-board-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 6px; }
+.tv-kb-board { min-width: 1060px; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 14px; background: #EAF6FD; border: 2px solid #9ECDE8; }
+.tv-kb-fnrow { display: flex; gap: 12px; align-items: stretch; flex-wrap: nowrap; }
+.tv-kb-fgroup { display: flex; gap: 4px; flex: 0 0 auto; }
+.tv-kb-body { display: flex; gap: 12px; align-items: flex-start; }
+.tv-kb-main { width: 690px; flex: 0 0 690px; display: flex; flex-direction: column; gap: 4px; }
+.tv-kb-row { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: 4px; }
+.tv-kb-nav { display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(5, 42px); gap: 4px; flex: 0 0 auto; }
+.tv-kb-numpad { display: grid; grid-template-columns: repeat(4, 42px); grid-template-rows: repeat(5, 42px); gap: 4px; flex: 0 0 auto; }
 .tv-kb-key {
-	min-width: 44px; min-height: 46px; padding: 4px 2px; flex: 1 1 0;
-	border: 2px solid #B8DCF2; border-radius: 10px; background: #FFFFFF;
-	font-size: 18px; font-weight: 700; color: var(--c-text); cursor: pointer; touch-action: manipulation;
+  min-height: 42px; min-width: 0; padding: 2px 1px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border: 2px solid #B8DCF2; border-radius: 8px; background: #FFFFFF;
+  font-size: 15px; line-height: 1.05; font-weight: 700; color: var(--c-text);
+  cursor: pointer; touch-action: manipulation; user-select: none;
 }
-.tv-kb-key.wide { flex: 1.6 1 0; font-size: 16px; }
-.tv-kb-key.send { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
 .tv-kb-key:hover { background: #D3ECFB; }
-.tv-kb-key.focused { background: var(--c-primary); border-color: var(--c-primary-dark, #075985); color: #fff; box-shadow: 0 0 0 4px #FDE68A; transform: translateY(-2px); }
-.tv-kb-key.focused.send { background: var(--c-ok, #15803D); border-color: var(--c-ok, #15803D); }
-.tv-kb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.tv-kb-key:active { background: var(--c-primary); border-color: var(--c-primary-dark, #075985); color: #fff; }
+.tv-kb-key.on { background: var(--c-primary); border-color: var(--c-primary-dark, #075985); color: #fff; box-shadow: 0 0 0 3px #FDE68A; }
+.tv-kb-sub { font-size: 10px; line-height: 1; color: #5A7890; font-weight: 600; }
+.tv-kb-main-char { font-size: 15px; }
+.tv-kb-fkey { min-width: 42px; min-height: 32px; height: 32px; font-size: 12px; flex: 0 0 auto; }
+.tv-kb-navkey { font-size: 11px; padding: 0 1px; }
+.tv-kb-npk { font-size: 16px; }
+.tv-kb-npk.npk-sm { font-size: 11px; }
 @media (max-width: 640px) {
-	.tv-kb-row { gap: 4px; }
-	.tv-kb-key { min-width: 0; min-height: 44px; font-size: 16px; padding: 4px 0; }
-	.tv-kb-key.wide { font-size: 14px; }
+  .tv-kb-key { min-height: 38px; }
+  .tv-kb-fkey { min-width: 40px; min-height: 30px; }
 }
