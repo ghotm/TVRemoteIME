@@ -51,12 +51,32 @@
       var reseedBusy = ref(false);
       var updateTimers = [];
 
+      // 搜索时可选要搜索的源（多选）
+      var searchSourceKeys = ref([]);
+      var searchSourceInited = false;
+      var enabledSources = computed(function () {
+        return (sources.value || []).filter(function (s) { return s.enable; });
+      });
+      var invalidCount = computed(function () {
+        return (sources.value || []).filter(function (s) { return !!(s.lastProbeError || '').trim(); }).length;
+      });
+
+      // 订阅源（多仓/单仓）
+      var subs = ref([]);
+      var subsLoaded = ref(false);
+      var subUrl = ref('');
+      var subName = ref('');
+      var subBusy = ref(false);
+      var subsStatus = ref('');
+      var invalidBusy = ref(false);
+
       function movieSearch() {
         var q = (wd.value || '').trim();
         if (!q) { api.toast.warn('请先输入要搜索的影视名称'); return; }
         searching.value = true; searched.value = true;
         detail.value = null;
-        api.get('/movie/search', { wd: q }, { timeout: 45000 }).then(function (data) {
+        if (searchSourceKeys.value.length === 0) { searching.value = false; api.toast.warn('请至少选择一个要搜索的源'); return; }
+        api.get('/movie/search', { wd: q, sources: searchSourceKeys.value.join(',') }, { timeout: 45000 }).then(function (data) {
           searching.value = false;
           if (!data || data.code !== 0) { results.value = []; total.value = 0; api.toast.err('搜索失败，请稍后重试'); return; }
           results.value = data.list || [];
@@ -123,7 +143,68 @@
           if (!data || data.code !== 0 || !data.list) { sourcesStatus.value = '源列表加载失败'; return; }
           sources.value = data.list || [];
           lastUpdated.value = data.lastUpdated || 0;
+          var enabledKeys = (sources.value || []).filter(function (s) { return s.enable; }).map(function (s) { return s.key; });
+          if (!searchSourceInited) {
+            searchSourceKeys.value = enabledKeys.slice();
+            searchSourceInited = true;
+          } else {
+            searchSourceKeys.value = searchSourceKeys.value.filter(function (k) { return enabledKeys.indexOf(k) >= 0; });
+          }
         });
+      }
+      function selectAllSources() { searchSourceKeys.value = enabledSources.value.map(function (s) { return s.key; }); }
+      function clearSearchSources() { searchSourceKeys.value = []; }
+
+      function loadSubscriptions() {
+        api.get('/movie/subscriptions').then(function (data) {
+          subsLoaded.value = true;
+          subs.value = (data && data.code === 0 && data.list) ? data.list : [];
+        });
+      }
+      function addSubscription() {
+        var u = (subUrl.value || '').trim();
+        if (!u) { api.toast.warn('请填写订阅地址（GitHub 仓库或单仓/多仓 JSON 地址）'); return; }
+        if (!/^https?:\/\//i.test(u)) { api.toast.warn('订阅地址需以 http:// 或 https:// 开头'); return; }
+        subBusy.value = true; subsStatus.value = '正在解析订阅源…';
+        api.post('/movie/addSubscription', { url: u, name: (subName.value || '').trim() }, { timeout: 60000 }).then(function (data) {
+          subBusy.value = false;
+          if (!data) { subsStatus.value = '请求失败'; return; }
+          if (data.code === 'ok') {
+            subsStatus.value = data.msg || '已添加';
+            api.toast.ok(data.msg || '已添加');
+            subUrl.value = ''; subName.value = '';
+            loadSubscriptions();
+          } else {
+            subsStatus.value = data.msg || '添加失败';
+            api.toast.err(data.msg || '添加失败');
+          }
+        });
+      }
+      function removeSubscription(item) {
+        if (!item) return;
+        ElementPlus.ElMessageBox.confirm('确定删除订阅「' + (item.name || item.url) + '」吗？', '删除订阅', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+          .then(function () { return api.post('/movie/removeSubscription', { key: item.key }); })
+          .then(function (data) {
+            if (!data) return;
+            if (data.code === 'ok') { api.toast.ok(data.msg || '已删除'); loadSubscriptions(); }
+            else api.toast.err(data.msg || '删除失败');
+          }).catch(function () {});
+      }
+      function handleInvalid(mode) {
+        var cnt = invalidCount.value;
+        if (!cnt) { api.toast.info('当前没有探测失败的无效源'); return; }
+        var label = mode === 'delete' ? '删除' : '停用';
+        ElementPlus.ElMessageBox.confirm((mode === 'delete' ? '删除后不会再被自动更新恢复。' : '停用后可在列表中随时重新开启。')
+          + '确定要' + label + '全部 ' + cnt + ' 个无效源吗？', label + '无效源', { type: 'warning', confirmButtonText: label, cancelButtonText: '取消' })
+          .then(function () {
+            invalidBusy.value = true;
+            return api.post('/movie/disableInvalid', { mode: mode });
+          }).then(function (data) {
+            invalidBusy.value = false;
+            if (!data) return;
+            if (data.code === 'ok') { api.toast.ok(data.msg || '已处理'); loadSources(); }
+            else api.toast.err(data.msg || '操作失败');
+          }).catch(function () { invalidBusy.value = false; });
       }
       function toggleSource(item) {
         if (!item) return;
@@ -195,7 +276,7 @@
 
       function switchView(v) {
         subview.value = v;
-        if (v === 'source' && !sourcesLoaded.value) loadSources();
+        if (v === 'source') { loadSources(); if (!subsLoaded.value) loadSubscriptions(); }
       }
       function goSearch() { subview.value = 'search'; }
 
@@ -205,6 +286,8 @@
         if (ps.lastPlayError) return '播放出错：' + ps.lastPlayError;
         return '';
       });
+
+      onMounted(function () { loadSources(); });
 
       onUnmounted(function () {
         updateTimers.forEach(function (t) { clearTimeout(t); });
@@ -221,6 +304,10 @@
         movieSearch: movieSearch, openDetail: openDetail, playEpisode: playEpisode, playSystem: playSystem,
         loadSources: loadSources, toggleSource: toggleSource, removeSource: removeSource, addSource: addSource,
         updateSources: updateSources, reseedSources: reseedSources, switchView: switchView, goSearch: goSearch,
+        searchSourceKeys: searchSourceKeys, enabledSources: enabledSources, invalidCount: invalidCount,
+        selectAllSources: selectAllSources, clearSearchSources: clearSearchSources,
+        subs: subs, subsLoaded: subsLoaded, subUrl: subUrl, subName: subName, subBusy: subBusy, subsStatus: subsStatus,
+        invalidBusy: invalidBusy, addSubscription: addSubscription, removeSubscription: removeSubscription, handleInvalid: handleInvalid,
         safePic: httpUrl, statusLabel: statusLabel, statusTone: statusTone
       };
     },
@@ -238,6 +325,17 @@
       '      <div class="tv-row tv-row-gap tv-video-url-row">' +
       '        <el-input v-model="wd" size="large" clearable placeholder="输入影视名称，例如：庆余年" aria-label="搜索影视" @keyup.enter="movieSearch"/>' +
       '        <tv-action-btn label="搜索" icon="Search" type="primary" :loading="searching" @click="movieSearch"/>' +
+      '      </div>' +
+      '      <div class="tv-movie-src-picker">' +
+      '        <div class="tv-movie-src-head">' +
+      '          <span class="tv-movie-src-label">搜索范围：</span>' +
+      '          <span class="tv-hint-text">已选 {{ searchSourceKeys.length }} / 共 {{ enabledSources.length }} 个启用源（只搜索勾选的源，可控制结果数量）</span>' +
+      '          <el-button size="small" @click="selectAllSources">全选</el-button>' +
+      '          <el-button size="small" @click="clearSearchSources">清空</el-button>' +
+      '        </div>' +
+      '        <el-select v-model="searchSourceKeys" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="4" size="large" style="width:100%" placeholder="选择要搜索的源（可多选）" aria-label="选择搜索源">' +
+      '          <el-option v-for="s in enabledSources" :key="s.key" :label="s.name" :value="s.key"/>' +
+      '        </el-select>' +
       '      </div>' +
       '      <div v-if="searched" class="tv-hint-text tv-mt">共找到 {{ total }} 个结果，点一个查看可播放的剧集。</div>' +
       '    </tv-card>' +
@@ -301,7 +399,11 @@
       '        </div>' +
       '      </template>' +
       '      <div class="tv-hint-text">{{ sourcesStatus }}</div>' +
-      '      <div class="tv-hint-text">上次更新：{{ lastUpdated ? apiFormatTime(lastUpdated) : \'尚未更新\' }}　共 {{ sources.length }} 个源</div>' +
+      '      <div class="tv-hint-text">上次更新：{{ lastUpdated ? apiFormatTime(lastUpdated) : \'尚未更新\' }}　共 {{ sources.length }} 个源　无效源 {{ invalidCount }} 个</div>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" type="warning" plain :loading="invalidBusy" :disabled="!invalidCount" @click="handleInvalid(\'disable\')"><tv-icon name="SwitchButton" :size="18"/> 一键停用无效源（{{ invalidCount }}）</el-button>' +
+      '        <el-button size="large" type="danger" plain :loading="invalidBusy" :disabled="!invalidCount" @click="handleInvalid(\'delete\')"><tv-icon name="Delete" :size="18"/> 一键删除无效源（{{ invalidCount }}）</el-button>' +
+      '      </div>' +
       '      <div class="tv-live-add tv-mt">' +
       '        <el-input v-model="addName" size="large" placeholder="源名称，例如：豪华资源" aria-label="源名称"/>' +
       '        <el-input v-model="addApi" size="large" placeholder="接口地址，例如 https://xxx/api.php/provide/vod/" aria-label="接口地址"/>' +
@@ -319,6 +421,27 @@
       '          </div>' +
       '          <tv-pill :tone="statusTone(s.status)" :text="statusLabel(s.status)"/>' +
       '          <el-button size="large" type="danger" plain :loading="removeBusyKey === s.key" @click="removeSource(s)">删除</el-button>' +
+      '        </div>' +
+      '      </div>' +
+      '    </tv-card>' +
+
+      '    <tv-card title="订阅源（多仓 / 单仓）" icon="Link">' +
+      '      <div class="tv-hint-text">填入 GitHub 仓库地址（如 https://github.com/Lightconer/tvbox-ysc-config 或 https://github.com/Zhou-Li-Bin/Tvbox-QingNing）会自动解析其中多仓和单仓订阅；也可直接填单个单仓/多仓 JSON 配置地址。</div>' +
+      '      <div class="tv-live-add tv-mt">' +
+      '        <el-input v-model="subName" size="large" placeholder="备注名称（可选）" aria-label="订阅名称"/>' +
+      '        <el-input v-model="subUrl" size="large" placeholder="GitHub 仓库地址 或 单仓/多仓 JSON 地址" aria-label="订阅地址"/>' +
+      '        <el-button size="large" type="primary" :loading="subBusy" @click="addSubscription"><tv-icon name="Plus" :size="18"/> 添加订阅</el-button>' +
+      '      </div>' +
+      '      <div class="tv-hint-text">{{ subsStatus }}</div>' +
+      '      <div v-if="subsLoaded && !subs.length" class="tv-hint-text tv-mt">还没有订阅源。添加后点影视源区的「检查更新源」即可扫描这些订阅里的站点。</div>' +
+      '      <div v-else class="tv-source-list tv-mt">' +
+      '        <div v-for="sub in subs" :key="sub.key" class="tv-source-item">' +
+      '          <div class="tv-source-info">' +
+      '            <div class="tv-source-name">{{ sub.name }}<span class="tv-source-kind">{{ sub.kind === \'multi\' ? \'多仓\' : \'单仓\' }}</span></div>' +
+      '            <div class="tv-source-api">{{ sub.url }}</div>' +
+      '            <div v-if="sub.repo" class="tv-hint-text">来源仓库：{{ sub.repo }}</div>' +
+      '          </div>' +
+      '          <el-button size="large" type="danger" plain @click="removeSubscription(sub)">删除</el-button>' +
       '        </div>' +
       '      </div>' +
       '    </tv-card>' +

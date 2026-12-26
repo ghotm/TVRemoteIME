@@ -449,3 +449,9 @@ img { max-width: 100%; }
 	.tv-kb-grid-zh { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 	.tv-kb-key { min-height: 42px; font-size: 15px; }
 }
+
+/* ---------- 影视仓：搜索源选择 / 订阅源 / 无效源 ---------- */
+.tv-movie-src-picker { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.tv-movie-src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tv-movie-src-label { font-size: 16px; font-weight: 700; color: var(--c-text); }
+.tv-source-kind { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: var(--c-primary-soft, #EAF3F9); color: var(--c-primary-dark, #0C4A6E); font-size: 13px; font-weight: 600; vertical-align: middle; }

@@ -30,6 +30,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import fi.iki.elonen.NanoHTTPD;
 
@@ -96,7 +98,7 @@ public class MovieRequestProcesser implements RequestProcesser {
                 case "/movie/sources":
                     return jsonResponse(buildSourcesResponse());
                 case "/movie/search":
-                    return doSearch(params.get("wd"));
+                    return doSearch(params.get("wd"), params.get("sources"));
                 case "/movie/detail":
                     return doDetail(params.get("source"), params.get("id"));
                 case "/movie/updateSources":
@@ -123,6 +125,26 @@ public class MovieRequestProcesser implements RequestProcesser {
                 case "/movie/reseed":
                     if (session.getMethod() == NanoHTTPD.Method.POST) {
                         return doReseed();
+                    }
+                    break;
+                case "/movie/subscriptions":
+                    if (session.getMethod() == NanoHTTPD.Method.GET) {
+                        return jsonResponse(buildSubscriptionsResponse());
+                    }
+                    break;
+                case "/movie/addSubscription":
+                    if (session.getMethod() == NanoHTTPD.Method.POST) {
+                        return doAddSubscription(params.get("url"), params.get("name"));
+                    }
+                    break;
+                case "/movie/removeSubscription":
+                    if (session.getMethod() == NanoHTTPD.Method.POST) {
+                        return doRemoveSubscription(params.get("key"));
+                    }
+                    break;
+                case "/movie/disableInvalid":
+                    if (session.getMethod() == NanoHTTPD.Method.POST) {
+                        return doHandleInvalidSources(params.get("mode"));
                     }
                     break;
                 case "/movie/playState":
@@ -180,6 +202,7 @@ public class MovieRequestProcesser implements RequestProcesser {
             data.put("version", 1);
             data.put("lastUpdated", 0L);
             data.put("removedApis", new JSONArray());
+            data.put("subscriptions", new JSONArray());
             data.put("sources", arr);
             saveSources(data);
         } catch (JSONException ignored) {
@@ -311,6 +334,320 @@ public class MovieRequestProcesser implements RequestProcesser {
         }
         try {
             return jsonResponse(message("ok", "已更新"));
+        } catch (JSONException e) {
+            return error("json_error");
+        }
+    }
+
+    // ---------------------------------------------------------------- 订阅源（多仓 / 单仓）
+
+    private JSONArray getSubscriptionsArray(JSONObject data) {
+        JSONArray arr = data.optJSONArray("subscriptions");
+        return arr != null ? arr : new JSONArray();
+    }
+
+    private JSONObject buildSubscriptionsResponse() throws JSONException {
+        JSONObject resp = new JSONObject();
+        resp.put("code", 0);
+        JSONObject data = loadSources();
+        JSONArray out = new JSONArray();
+        JSONArray arr = getSubscriptionsArray(data);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            JSONObject item = new JSONObject();
+            item.put("key", o.optString("key"));
+            item.put("name", o.optString("name"));
+            item.put("url", o.optString("url"));
+            item.put("kind", o.optString("kind", "single"));
+            item.put("repo", o.optString("repo", ""));
+            item.put("enable", !"false".equalsIgnoreCase(o.optString("enable", "true")));
+            out.put(item);
+        }
+        resp.put("list", out);
+        return resp;
+    }
+
+    /** 解析 GitHub 仓库地址：返回 [owner, repo]；不是仓库地址返回 null */
+    private static String[] parseGithubRepo(String url) {
+        if (url == null) return null;
+        Matcher m = Pattern.compile("^https?://github\\.com/([^/]+)/([^/#?]+?)(?:\\.git)?/?$").matcher(url.trim());
+        if (m.matches()) {
+            return new String[]{m.group(1), m.group(2)};
+        }
+        return null;
+    }
+
+    /** 从 README 文本中解析「【单仓】名称：URL」「【多仓】名称：URL」条目 */
+    private static List<JSONObject> parseReadmeSubscriptions(String text, String repoUrl) {
+        List<JSONObject> list = new ArrayList<>();
+        if (TextUtils.isEmpty(text)) return list;
+        String[] lines = text.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            boolean single = line.contains("【单仓】");
+            boolean multi = line.contains("【多仓】");
+            if (!single && !multi) continue;
+            String kind = multi ? "multi" : "single";
+            String name = line.replace("【单仓】", "").replace("【多仓】", "");
+            name = name.replaceAll("[*>`#]", "").trim();
+            int cut = Math.max(name.indexOf('：'), name.indexOf(':'));
+            if (cut > 0) name = name.substring(0, cut);
+            name = name.trim();
+            // 向后最多看 5 行找第一条 http(s) 链接
+            String found = null;
+            for (int j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+                String l = lines[j].trim().replaceAll("^[>*\\s`]+", "").replaceAll("[`\\s]+$", "");
+                if (l.startsWith("http://") || l.startsWith("https://")) {
+                    found = l;
+                    break;
+                }
+                if (l.contains("【单仓】") || l.contains("【多仓】")) break;
+            }
+            if (found != null) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("name", TextUtils.isEmpty(name) ? found : name);
+                    o.put("url", found);
+                    o.put("kind", kind);
+                    o.put("repo", repoUrl);
+                    list.add(o);
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+        return list;
+    }
+
+    /**
+     * 解析用户输入的订阅地址，得到若干单仓/多仓配置条目（{name,url,kind,repo}）。
+     * - GitHub 仓库：尝试 output/多仓订阅.json、output/单仓聚合.json、README.md 的【单仓】/【多仓】条目；
+     * - 直接配置地址：JSON 含 sites → 单仓；含 urls → 多仓。
+     */
+    private List<JSONObject> resolveSubscriptionInput(String rawUrl, String customName) {
+        List<JSONObject> out = new ArrayList<>();
+        String url = rawUrl.trim();
+        String[] repo = parseGithubRepo(url);
+        if (repo != null) {
+            String repoUrl = "https://github.com/" + repo[0] + "/" + repo[1];
+            String[] branches = new String[]{"main", "master"};
+            boolean got = false;
+            for (String branch : branches) {
+                String base = "https://raw.githubusercontent.com/" + repo[0] + "/" + repo[1] + "/" + branch + "/";
+                // 1) 多仓订阅文件（Lightconer 等聚合仓库约定路径）
+                String multiUrl = base + "output/%E5%A4%9A%E4%BB%93%E8%AE%A2%E9%98%85.json";
+                String multiBody = null;
+                try { multiBody = HttpFetcher.fetch(multiUrl, null, 8000, 8000); } catch (Exception ignored) { }
+                if (!TextUtils.isEmpty(multiBody)) {
+                    try {
+                        JSONObject multi = new JSONObject(multiBody);
+                        JSONArray urls = multi.optJSONArray("urls");
+                        if (urls != null) {
+                            try {
+                                JSONObject m = new JSONObject();
+                                m.put("name", "多仓订阅");
+                                m.put("url", multiUrl);
+                                m.put("kind", "multi");
+                                m.put("repo", repoUrl);
+                                out.add(m);
+                            } catch (JSONException ignored) { }
+                            for (int i = 0; i < urls.length(); i++) {
+                                JSONObject u = urls.optJSONObject(i);
+                                if (u == null) continue;
+                                String su = u.optString("url", "");
+                                if (su.startsWith("http://") || su.startsWith("https://")) {
+                                    try {
+                                        JSONObject o = new JSONObject();
+                                        o.put("name", u.optString("name", su));
+                                        o.put("url", su);
+                                        o.put("kind", "single");
+                                        o.put("repo", repoUrl);
+                                        out.add(o);
+                                    } catch (JSONException ignored) { }
+                                }
+                            }
+                        }
+                    } catch (JSONException ignored) { }
+                }
+                // 2) 单仓聚合文件
+                String aggUrl = base + "output/%E5%8D%95%E4%BB%93%E8%81%9A%E5%90%88.json";
+                try {
+                    String aggBody = HttpFetcher.fetch(aggUrl, null, 8000, 8000);
+                    if (!TextUtils.isEmpty(aggBody) && new JSONObject(aggBody).optJSONArray("sites") != null) {
+                        JSONObject o = new JSONObject();
+                        o.put("name", "单仓聚合");
+                        o.put("url", aggUrl);
+                        o.put("kind", "single");
+                        o.put("repo", repoUrl);
+                        out.add(o);
+                    }
+                } catch (Exception ignored) { }
+                // 3) README 中的【单仓】/【多仓】条目（QingNing 等分享文档仓库）
+                String readme = null;
+                try { readme = HttpFetcher.fetch(base + "README.md", null, 8000, 8000); } catch (Exception ignored) { }
+                if (!TextUtils.isEmpty(readme)) {
+                    out.addAll(parseReadmeSubscriptions(readme, repoUrl));
+                }
+                if (!out.isEmpty()) { got = true; break; }
+            }
+            if (!got) {
+                return out;
+            }
+            return dedupeSubEntries(out);
+        }
+        // 直接配置地址
+        try {
+            String body = HttpFetcher.fetch(url, null, 8000, 8000);
+            if (!TextUtils.isEmpty(body)) {
+                JSONObject cfg = new JSONObject(body);
+                String kind = cfg.optJSONArray("sites") != null ? "single"
+                        : (cfg.optJSONArray("urls") != null ? "multi" : "");
+                if (!kind.isEmpty()) {
+                    JSONObject o = new JSONObject();
+                    o.put("name", TextUtils.isEmpty(customName) ? url : customName.trim());
+                    o.put("url", url);
+                    o.put("kind", kind);
+                    o.put("repo", "");
+                    out.add(o);
+                }
+            }
+        } catch (Exception ignored) { }
+        return dedupeSubEntries(out);
+    }
+
+    private static List<JSONObject> dedupeSubEntries(List<JSONObject> in) {
+        List<JSONObject> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JSONObject o : in) {
+            String nu = normalizeUrl(o.optString("url", ""));
+            if (TextUtils.isEmpty(nu) || !seen.add(nu)) continue;
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static String normalizeUrl(String url) {
+        String u = url == null ? "" : url.trim();
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u;
+    }
+
+    private NanoHTTPD.Response doAddSubscription(String rawUrl, String customName) {
+        if (TextUtils.isEmpty(rawUrl) || !(rawUrl.trim().startsWith("http://") || rawUrl.trim().startsWith("https://"))) {
+            return error("请填写 http:// 或 https:// 开头的订阅地址");
+        }
+        // 网络解析放锁外
+        List<JSONObject> resolved = resolveSubscriptionInput(rawUrl, customName);
+        if (resolved.isEmpty()) {
+            return error("未能从该地址解析到单仓/多仓订阅（支持 GitHub 仓库、单仓 JSON、多仓 JSON）");
+        }
+        int added = 0;
+        synchronized (this) {
+            JSONObject data = loadSources();
+            JSONArray arr = getSubscriptionsArray(data);
+            for (JSONObject r : resolved) {
+                String nurl = normalizeUrl(r.optString("url", ""));
+                boolean exists = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e != null && nurl.equals(normalizeUrl(e.optString("url", "")))) {
+                        exists = true;
+                        try {
+                            if (!TextUtils.isEmpty(r.optString("name", ""))) e.put("name", r.optString("name"));
+                            if (!TextUtils.isEmpty(r.optString("kind", ""))) e.put("kind", r.optString("kind"));
+                            if (!TextUtils.isEmpty(r.optString("repo", ""))) e.put("repo", r.optString("repo"));
+                        } catch (JSONException ignored) { }
+                        break;
+                    }
+                }
+                if (exists) continue;
+                try {
+                    String key = "sub" + Integer.toHexString(nurl.hashCode());
+                    Set<String> used = new HashSet<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject e = arr.optJSONObject(i);
+                        if (e != null) used.add(e.optString("key", ""));
+                    }
+                    String base = key; int n = 1;
+                    while (used.contains(key)) key = base + "_" + (n++);
+                    JSONObject e = new JSONObject();
+                    e.put("key", key);
+                    e.put("name", r.optString("name", nurl));
+                    e.put("url", r.optString("url", ""));
+                    e.put("kind", r.optString("kind", "single"));
+                    e.put("repo", r.optString("repo", ""));
+                    e.put("enable", true);
+                    e.put("createdAt", System.currentTimeMillis());
+                    arr.put(e);
+                    added++;
+                } catch (JSONException ignored) { }
+            }
+            try { data.put("subscriptions", arr); } catch (JSONException ignored) { }
+            saveSources(data);
+        }
+        try {
+            JSONObject resp = new JSONObject();
+            resp.put("code", "ok");
+            resp.put("msg", "已添加 " + added + " 个订阅源（共解析出 " + resolved.size() + " 个）");
+            resp.put("added", added);
+            return jsonResponse(resp);
+        } catch (JSONException e) {
+            return error("json_error");
+        }
+    }
+
+    private NanoHTTPD.Response doRemoveSubscription(String key) {
+        if (TextUtils.isEmpty(key)) return error("缺少 key");
+        boolean removed = false;
+        synchronized (this) {
+            JSONObject data = loadSources();
+            JSONArray arr = getSubscriptionsArray(data);
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && key.equals(o.optString("key"))) {
+                    arr.remove(i);
+                    removed = true;
+                }
+            }
+            if (!removed) return error("订阅不存在");
+            try { data.put("subscriptions", arr); } catch (JSONException ignored) { }
+            saveSources(data);
+        }
+        try {
+            return jsonResponse(message("ok", "已删除订阅"));
+        } catch (JSONException e) {
+            return error("json_error");
+        }
+    }
+
+    // ---------------------------------------------------------------- 无效源一键处理
+
+    /** mode=disable：停用所有探测失败的源；mode=delete：删除并写入墓碑（不再被自动更新恢复） */
+    private NanoHTTPD.Response doHandleInvalidSources(String mode) {
+        boolean delete = "delete".equalsIgnoreCase(mode);
+        int count = 0;
+        synchronized (this) {
+            JSONObject data = loadSources();
+            JSONArray arr = getSourcesArray(data);
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String err = o.optString("lastProbeError", "");
+                if (TextUtils.isEmpty(err)) continue;
+                if (delete) {
+                    String napi = normalizeApi(o.optString("api", ""));
+                    arr.remove(i);
+                    if (!TextUtils.isEmpty(napi)) addToRemovedApis(data, napi);
+                } else {
+                    try { o.put("enable", false); } catch (JSONException ignored) { }
+                }
+                count++;
+            }
+            try { data.put("sources", arr); } catch (JSONException ignored) { }
+            saveSources(data);
+        }
+        try {
+            return jsonResponse(message("ok", (delete ? "已删除 " : "已停用 ") + count + " 个无效源"));
         } catch (JSONException e) {
             return error("json_error");
         }
@@ -558,12 +895,24 @@ public class MovieRequestProcesser implements RequestProcesser {
 
     // ---------------------------------------------------------------- 搜索 / 详情
 
-    private NanoHTTPD.Response doSearch(String wd) {
+    private NanoHTTPD.Response doSearch(String wd, String sourcesCsv) {
         if (TextUtils.isEmpty(wd)) {
             return error("缺少关键词 wd");
         }
         final String keyword = wd.trim();
         List<Source> sources = getEnabledSources();
+        // 前端可指定只搜索哪些源（多选，逗号分隔 key）；不传则搜索全部启用源
+        if (!TextUtils.isEmpty(sourcesCsv)) {
+            Set<String> wanted = new HashSet<>();
+            for (String k : sourcesCsv.split(",")) {
+                if (!TextUtils.isEmpty(k)) wanted.add(k.trim());
+            }
+            List<Source> filtered = new ArrayList<>();
+            for (Source s : sources) {
+                if (wanted.contains(s.key)) filtered.add(s);
+            }
+            sources = filtered;
+        }
         if (sources.isEmpty()) {
             try {
                 return jsonResponse(message("ok", "暂无可用的源"));
@@ -576,8 +925,8 @@ public class MovieRequestProcesser implements RequestProcesser {
         ExecutorService pool = Executors.newFixedThreadPool(n);
         List<Future<JSONArray>> futures = new ArrayList<>();
         Map<Future<JSONArray>, String> futureSource = new HashMap<>();
-        for (int i = 0; i < n; i++) {
-            final Source s = sources.get(i);
+        // 提交全部所选源（由线程池并发执行），此前只提交前 n 个导致超过 8 个启用源时后面的源永远搜不到
+        for (Source s : sources) {
             Future<JSONArray> f = pool.submit(() -> querySource(s, keyword));
             futures.add(f);
             futureSource.put(f, s.key);
@@ -921,6 +1270,7 @@ public class MovieRequestProcesser implements RequestProcesser {
 
         // --- ① 锁外扫描：配置收集 → 候选站点提取 ---
         List<ConfigRef> configs = collectConfigs();
+        configs.addAll(collectSubscriptionConfigs(snapshot));
         List<JSONObject> probing = new ArrayList<>();          // ② 需要探测的对象：现有源 + 候选
         Map<String, JSONObject> candidates = new HashMap<>();  // 真正新增候选：key -> obj
         JSONArray exArr = getSourcesArray(snapshot);
@@ -936,53 +1286,7 @@ public class MovieRequestProcesser implements RequestProcesser {
             if (isRemoved(c.status)) {
                 continue; // 配置级 removed / temporarily_unavailable：跳过
             }
-            try {
-                String configBody = HttpFetcher.fetch(c.url, null, 6000, 6000);
-                if (TextUtils.isEmpty(configBody)) {
-                    continue;
-                }
-                JSONObject config = new JSONObject(configBody);
-                JSONArray sites = config.optJSONArray("sites");
-                if (sites == null) {
-                    continue;
-                }
-                scannedConfigs++;
-                for (int i = 0; i < sites.length(); i++) {
-                    JSONObject site = sites.optJSONObject(i);
-                    if (site == null) {
-                        continue;
-                    }
-                    int type = site.optInt("type", 0);
-                    if (type != 1) {
-                        continue; // 仅直连型苹果CMS
-                    }
-                    String api = site.optString("api", "");
-                    String napi = normalizeApi(api);
-                    if (TextUtils.isEmpty(napi)
-                            || !(napi.startsWith("http://") || napi.startsWith("https://"))) {
-                        continue;
-                    }
-                    // 已存在（含内置源同 api）→ 不新增；已在墓碑集 → 永久跳过
-                    if (findByApi(snapshot, napi) != null || removedSet0.contains(napi)) {
-                        continue;
-                    }
-                    String key = apiKey(napi);
-                    if (!candidates.containsKey(key)) {
-                        JSONObject s = new JSONObject();
-                        try {
-                            s.put("key", key);
-                            s.put("name", site.optString("name", api));
-                            s.put("api", api);
-                            s.put("status", c.status);
-                        } catch (JSONException ignored) {
-                        }
-                        candidates.put(key, s);
-                        probing.add(s);
-                    }
-                }
-            } catch (Exception ignored) {
-                // 单个配置失败不影响整体
-            }
+            scannedConfigs += scanConfigUrl(c.url, c.status, snapshot, removedSet0, candidates, probing, 0);
         }
 
         // --- ② 锁外并发探测：刷新 status / lastProbeError（现有源状态不再冻结） ---
@@ -1064,6 +1368,92 @@ public class MovieRequestProcesser implements RequestProcesser {
                         + ", configs=" + scannedConfigs);
             }
         }
+    }
+
+    /** 订阅源列表 → 待扫描配置地址（仅启用的订阅）。 */
+    private List<ConfigRef> collectSubscriptionConfigs(JSONObject data) {
+        List<ConfigRef> list = new ArrayList<>();
+        JSONArray subs = getSubscriptionsArray(data);
+        for (int i = 0; i < subs.length(); i++) {
+            JSONObject o = subs.optJSONObject(i);
+            if (o == null) continue;
+            if ("false".equalsIgnoreCase(o.optString("enable", "true"))) continue;
+            String url = o.optString("url", "");
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                list.add(new ConfigRef(url, "pending"));
+            }
+        }
+        return list;
+    }
+
+    /** 拉取并扫描一个配置地址（单仓 sites 或多仓 urls 递归一层），返回扫描到含 sites 的配置数。 */
+    private int scanConfigUrl(String url, String cfgStatus, JSONObject snapshot, Set<String> removedSet0,
+                              Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
+        if (depth > 2 || TextUtils.isEmpty(url)) return 0;
+        try {
+            String body = HttpFetcher.fetch(url, null, 6000, 6000);
+            if (TextUtils.isEmpty(body)) return 0;
+            JSONObject config = new JSONObject(body);
+            return scanConfigContent(config, cfgStatus, snapshot, removedSet0, candidates, probing, depth);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private int scanConfigContent(JSONObject config, String cStatus, JSONObject snapshot, Set<String> removedSet0,
+                                  Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
+        int scanned = 0;
+        JSONArray sites = config.optJSONArray("sites");
+        if (sites != null) {
+            scanned = 1;
+            for (int i = 0; i < sites.length(); i++) {
+                JSONObject site = sites.optJSONObject(i);
+                if (site == null) continue;
+                int type = site.optInt("type", 0);
+                if (type != 1) continue; // 仅直连型苹果CMS
+                String api = site.optString("api", "");
+                String napi = normalizeApi(api);
+                if (TextUtils.isEmpty(napi)
+                        || !(napi.startsWith("http://") || napi.startsWith("https://"))) {
+                    continue;
+                }
+                if (findByApi(snapshot, napi) != null || removedSet0.contains(napi)) {
+                    continue;
+                }
+                String key = apiKey(napi);
+                if (!candidates.containsKey(key)) {
+                    try {
+                        JSONObject s = new JSONObject();
+                        s.put("key", key);
+                        s.put("name", site.optString("name", api));
+                        s.put("api", api);
+                        s.put("status", cStatus);
+                        candidates.put(key, s);
+                        probing.add(s);
+                    } catch (JSONException ignored) {
+                    }
+                }
+            }
+            return scanned;
+        }
+        // 多仓配置：{"urls":[{name,url}, ...]} → 逐个扫描子配置（限 20 个）
+        JSONArray urls = config.optJSONArray("urls");
+        if (urls != null) {
+            int max = Math.min(urls.length(), 20);
+            for (int i = 0; i < max; i++) {
+                Object u = urls.opt(i);
+                String su = "";
+                if (u instanceof JSONObject) {
+                    su = ((JSONObject) u).optString("url", "");
+                } else if (u instanceof String) {
+                    su = (String) u;
+                }
+                if (su.startsWith("http://") || su.startsWith("https://")) {
+                    scanned += scanConfigUrl(su, cStatus, snapshot, removedSet0, candidates, probing, depth + 1);
+                }
+            }
+        }
+        return scanned;
     }
 
     /** 下载 awesome-zhuiju-free → 收集 tvbox_config 配置地址（github raw 失败切 CDN）。 */
