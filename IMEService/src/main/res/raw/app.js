@@ -206,7 +206,13 @@
             // 字母：基础字母键 + Shift（大写时包含 shift），大小写由 Caps XOR Shift 决定
             var upper = (kbCaps.value ? true : false) !== kbShift.value;
             var m = mods.slice();
-            if (upper && m.indexOf('shift') < 0) m.push('shift');
+            if (upper) {
+              if (m.indexOf('shift') < 0) m.push('shift');
+            } else {
+              // Caps 与 Shift 同时锁定 => XOR 为小写，需移除 shift 修饰位
+              var si = m.indexOf('shift');
+              if (si >= 0) m.splice(si, 1);
+            }
             kbSendCombo(KB_CHAR_CODES[k.b], m);
             kbClearLocks();
             return;

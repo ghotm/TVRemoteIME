@@ -107,10 +107,19 @@ public class InputRequestProcesser implements RequestProcesser {
         int usage = com.android.tvremoteime.adb.HidKeyMap.usageOf(keyCode);
         // 修饰键本身单独按（没有主键）：发 modifier-only 报告
         if (modifier == 0) {
-            modifier = com.android.tvremoteime.adb.HidKeyMap.modifierOf(keyCode);
-            usage = 0;
+            int selfMod = com.android.tvremoteime.adb.HidKeyMap.modifierOf(keyCode);
+            if (selfMod != 0) {
+                modifier = selfMod;
+                usage = 0;
+            }
         }
+        // 无 HID 映射键（主页/返回/音量/静音/菜单/* 等）：丢弃修饰键，回退普通单键通道
         if (usage == 0 && modifier == 0) {
+            RemoteServer.DataReceiver fallbackReceiver = remoteServer.getDataReceiver();
+            if (fallbackReceiver != null && keyCode != 0) {
+                fallbackReceiver.onKeyEventReceived(String.valueOf(keyCode), IMEService.KEY_ACTION_PRESSED);
+                return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "fallback");
+            }
             return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "error:该键不支持组合键（无 HID 映射）");
         }
         boolean sent = com.android.tvremoteime.adb.HidKeyboard.getInstance()

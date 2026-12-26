@@ -121,7 +121,18 @@ public final class AdbUtil {
         if (helper == null) {
             return null;
         }
+        if (!helper.isConnectedNow()) {
+            // 未连接时触发后台建连并快速返回，避免调用方长时间阻塞等待授权
+            helper.triggerConnect();
+            return null;
+        }
         return helper.openShellStream(command);
+    }
+
+    /** 当前是否已建立 ADB 连接（不触发连接，不阻塞） */
+    public static boolean isConnectedNow(Context context) {
+        AdbHelper helper = ensureStarted(context);
+        return helper != null && helper.isConnectedNow();
     }
 
     /** 停止 ADB 服务并释放连接（退出时调用） */

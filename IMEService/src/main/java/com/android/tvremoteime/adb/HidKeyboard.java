@@ -13,15 +13,21 @@ import org.json.JSONObject;
  * 可以按住修饰键（Ctrl/Alt/Shift/Win）并同时按下其它键，从而实现组合键输入（Ctrl+C、Alt+Tab 等）。
  *
  * 说明：
- *  - hid 进程从 stdin 读取 JSON 指令；stdin 关闭（EOF）时设备被注销，所以流需要保持打开。
+ *  - hid 进程从 stdin 读取 JSON 指令；每条指令必须带 "id"（与 register 的 id 一致）；
+ *    stdin 关闭（EOF）时设备被注销，所以流需要保持打开。
+ *  - REPORT_DESCRIPTOR 是无编号（no Report ID）的标准引导键盘描述符，
+ *    因此 report 为 8 字节：[modifier, reserved, k1..k6]，不能带前导 Report ID 字节，
+ *    否则修饰键字节会错位（会被解析成左 Ctrl 一直按下）。
  *  - 只有在设备端 Android 提供 /system/bin/hid 且 shell 用户可访问 /dev/uhid 时可用，
  *    否则 send() 返回 false，调用方应回退到普通 `/key` 通道。
- *  - 本类非 Android 线程安全要求：所有操作在 synchronized 内串行执行。
  */
 public final class HidKeyboard {
     private static final String TAG = "HidKeyboard";
 
-    /** 标准引导键盘 Report Descriptor（8 个修饰位 + 6 个键位，带 Report ID 1） */
+    /** 注册到 hid 命令的设备 id（register 与 report 必须一致） */
+    private static final int DEVICE_ID = 1;
+
+    /** 标准引导键盘 Report Descriptor（8 个修饰位 + 6 个键位，无 Report ID） */
     private static final int[] REPORT_DESCRIPTOR = {
             0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
             0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01,
@@ -31,20 +37,22 @@ public final class HidKeyboard {
             0x81, 0x00, 0xC0
     };
 
-    /** 修饰键位（HID 报告第 1 字节） */
+    /** 修饰键位（HID 报告第 0 字节） */
     public static final int MOD_CTRL = 0x01;
     public static final int MOD_SHIFT = 0x02;
     public static final int MOD_ALT = 0x04;
     public static final int MOD_WIN = 0x08;
 
     private static final HidKeyboard INSTANCE = new HidKeyboard();
-    private static final Object INIT_LOCK = new Object();
 
-    private AdbStream stream;
+    /** 流与状态（不持有长时间锁做网络 I/O：连接等待在锁外进行） */
+    private volatile AdbStream stream;
     private Thread reader;
     private volatile boolean ready;
     /** 上次发送时间，用于在同一组合键事件间保留极短间隔 */
     private long lastReportAt = 0;
+    /** 正在建立 hid 流（避免并发重复注册） */
+    private boolean connecting = false;
 
     private HidKeyboard() {
     }
@@ -53,8 +61,9 @@ public final class HidKeyboard {
         return INSTANCE;
     }
 
-    public synchronized boolean isReady() {
-        return ready && stream != null && !stream.isClosed();
+    public boolean isReady() {
+        AdbStream s = stream;
+        return ready && s != null && !s.isClosed();
     }
 
     /**
@@ -62,116 +71,86 @@ public final class HidKeyboard {
      * 内部按「按下组合 -> 短暂保持 -> 全部释放」发送两次报告。
      * @return true 表示已写入 HID 流；false 表示虚拟键盘不可用（调用方回退）
      */
-    public synchronized boolean send(Context context, int modifier, int usage) {
+    public boolean send(Context context, int modifier, int usage) {
         if (context == null) return false;
-        if (!isReady() && !ensureReady(context)) {
-            return false;
+        if (!isReady()) {
+            // 连接/注册在锁外进行，避免持锁等待 ADB 连接（最长 10 分钟授权等待）阻塞其它调用
+            if (!ensureReady(context)) {
+                return false;
+            }
         }
+        AdbStream s = stream;
         try {
+            if (s == null || s.isClosed()) {
+                ready = false;
+                return false;
+            }
             int[] keys = new int[6];
             if (usage > 0) keys[0] = usage & 0xFF;
             JSONObject down = reportJson(modifier & 0xFF, keys);
             JSONObject up = reportJson(0, new int[6]);
-            AdbStream s = stream;
-            if (s == null || s.isClosed()) {
-                ready = false;
-                return false;
+            synchronized (this) {
+                // 两次报告之间保留约 30ms，确保被系统识别为「组合中的按下」而不是独立按键
+                long gap = System.currentTimeMillis() - lastReportAt;
+                if (gap < 30) {
+                    try { Thread.sleep(30 - gap); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                s.write(down.toString() + "\n");
+                try { Thread.sleep(25); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                s.write(up.toString() + "\n");
+                lastReportAt = System.currentTimeMillis();
             }
-            // 两次报告之间保留约 30ms，确保被系统识别为「组合中的按下」而不是独立按键
-            long gap = System.currentTimeMillis() - lastReportAt;
-            if (gap < 30) {
-                try { Thread.sleep(30 - gap); } catch (InterruptedException ignored) { }
-            }
-            s.write(down.toString() + "\n");
-            try { Thread.sleep(25); } catch (InterruptedException ignored) { }
-            s.write(up.toString() + "\n");
-            lastReportAt = System.currentTimeMillis();
             return true;
         } catch (Exception e) {
             Log.w(TAG, "发送 HID 报告失败，注销虚拟键盘", e);
-            resetLocked();
+            reset(s);
             return false;
         }
     }
 
-    /** 仅发送修饰键的按下/释放报告（用于 Shift/Ctrl 等「按住」模式） */
-    public synchronized boolean sendModifier(Context context, int modifier, boolean down) {
-        if (context == null) return false;
-        if (!isReady() && !ensureReady(context)) {
-            return false;
-        }
-        try {
-            AdbStream s = stream;
-            if (s == null || s.isClosed()) {
-                ready = false;
-                return false;
-            }
-            s.write(reportJson(modifier & 0xFF, new int[6]).toString() + "\n");
-            lastReportAt = System.currentTimeMillis();
-            return true;
-        } catch (Exception e) {
-            Log.w(TAG, "发送 HID 修饰键失败，注销虚拟键盘", e);
-            resetLocked();
-            return false;
-        }
-    }
-
-    /**
-     * 发送修饰键按住状态 + 键值组合（供「按住修饰键」模式：按下修饰键时发 down、松开时发 up）。
-     * keys 为 HID usage 数组（最多 6 个），无键传 null。
-     * @return true 表示已写入；false 表示虚拟键盘不可用
-     */
-    public synchronized boolean sendState(Context context, int modifier, int[] keys) {
-        if (context == null) return false;
-        if (!isReady() && !ensureReady(context)) {
-            return false;
-        }
-        try {
-            AdbStream s = stream;
-            if (s == null || s.isClosed()) {
-                ready = false;
-                return false;
-            }
-            int[] ks = new int[6];
-            if (keys != null) {
-                for (int i = 0; i < keys.length && i < 6; i++) ks[i] = keys[i] & 0xFF;
-            }
-            s.write(reportJson(modifier & 0xFF, ks).toString() + "\n");
-            lastReportAt = System.currentTimeMillis();
-            return true;
-        } catch (Exception e) {
-            Log.w(TAG, "发送 HID 状态失败，注销虚拟键盘", e);
-            resetLocked();
-            return false;
-        }
-    }
-
+    /** 无编号 boot 键盘报告：[modifier, reserved, k1..k6]（8 字节，无前导 Report ID） */
     private JSONObject reportJson(int modifier, int[] keys) throws Exception {
         JSONArray report = new JSONArray();
-        report.put(1);            // Report ID
         report.put(modifier);     // 修饰键字节
         report.put(0);            // 保留字节
         for (int i = 0; i < 6; i++) {
             report.put(keys[i] & 0xFF);
         }
         JSONObject obj = new JSONObject();
+        obj.put("id", DEVICE_ID);
         obj.put("command", "report");
         obj.put("report", report);
         return obj;
     }
 
+    /**
+     * 建立 hid 流并注册虚拟键盘。连接等待（可能等用户授权）不持有对象锁，
+     * 仅用一个短标志防止并发重复注册。
+     */
     private boolean ensureReady(Context context) {
-        synchronized (INIT_LOCK) {
+        AdbStream s;
+        synchronized (this) {
             if (isReady()) return true;
-            resetLocked();
+            if (connecting) return false;
+            connecting = true;
+        }
+        try {
+            reset(null);
+            // 仅当 ADB 已连接时才建立流：未连接时不在这里阻塞等待授权（最长 10 分钟），
+            // 触发后台建连（若尚未连接）并快速失败，让调用方回退到普通 /key 通道。
+            if (!AdbUtil.isConnectedNow(context)) {
+                // 仅触发后台建连：未连接时 sendKeyEvent 不会入队也不会阻塞，返回 false 后本方法立即返回 false
+                AdbUtil.sendKeyEvent(context, 0);
+                return false;
+            }
+            s = AdbUtil.openShellStream(context, "hid -");
+            if (s == null) {
+                Log.w(TAG, "无法打开 hid 流（ADB 不可用或无权限）");
+                return false;
+            }
             try {
-                AdbStream s = AdbUtil.openShellStream(context, "hid -");
-                if (s == null) {
-                    Log.w(TAG, "无法打开 hid 流（ADB 不可用或无权限）");
-                    return false;
-                }
                 JSONObject cmd = new JSONObject();
-                cmd.put("id", 1);
+                cmd.put("id", DEVICE_ID);
                 cmd.put("command", "register");
                 cmd.put("name", "TVRemoteIME Keyboard");
                 cmd.put("vid", 0x18d1);
@@ -181,16 +160,25 @@ public final class HidKeyboard {
                 for (int b : REPORT_DESCRIPTOR) desc.put(b);
                 cmd.put("descriptor", desc);
                 s.write(cmd.toString() + "\n");
-
+            } catch (Exception e) {
+                // 注册写失败时关闭流，避免 hid 进程残留、多个虚拟键盘叠加
+                try { s.close(); } catch (Exception ignored) { }
+                Log.w(TAG, "注册虚拟 HID 键盘失败", e);
+                return false;
+            }
+            synchronized (this) {
                 stream = s;
                 startReader(s);
                 ready = true;
-                Log.i(TAG, "虚拟 HID 键盘已注册");
-                return true;
-            } catch (Exception e) {
-                Log.w(TAG, "注册虚拟 HID 键盘失败", e);
-                resetLocked();
-                return false;
+            }
+            Log.i(TAG, "虚拟 HID 键盘已注册");
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "注册虚拟 HID 键盘失败", e);
+            return false;
+        } finally {
+            synchronized (this) {
+                connecting = false;
             }
         }
     }
@@ -202,7 +190,7 @@ public final class HidKeyboard {
             public void run() {
                 try {
                     while (!s.isClosed()) {
-                        // read(0) 无限等待直到有数据或流关闭（关闭时抛 IOException）
+                        // read(0) 无限等待直到有数据或流关闭（关闭时抛 IOException）；丢弃输出仅排空缓冲
                         s.read(0);
                     }
                 } catch (Exception ignored) {
@@ -220,17 +208,30 @@ public final class HidKeyboard {
         reader.start();
     }
 
-    private void resetLocked() {
-        ready = false;
-        if (stream != null) {
-            try { stream.close(); } catch (Exception ignored) { }
+    private void reset(AdbStream expected) {
+        AdbStream s;
+        synchronized (this) {
+            s = stream;
+            if (expected != null && s != expected) return;
+            ready = false;
             stream = null;
+        }
+        if (s != null) {
+            try { s.close(); } catch (Exception ignored) { }
         }
     }
 
-    /** 退出时关闭虚拟键盘（关闭流即注销 HID 设备） */
-    public synchronized void shutdown() {
-        resetLocked();
-        reader = null;
+    /** 退出时关闭虚拟键盘（关闭流即注销 HID 设备）。不持锁等待网络 I/O，可在主线程调用。 */
+    public void shutdown() {
+        AdbStream s;
+        synchronized (this) {
+            s = stream;
+            ready = false;
+            stream = null;
+            reader = null;
+        }
+        if (s != null) {
+            try { s.close(); } catch (Exception ignored) { }
+        }
     }
 }
