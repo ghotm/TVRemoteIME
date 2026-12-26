@@ -79,6 +79,48 @@
       }
       function onTap(code) { sendKey(code); } // 单击类控制键（返回/菜单/音量等）
 
+      // ---------- 屏幕虚拟键盘（解决电视端未设输入法 / 不支持中文输入时文字无法输入的问题）----------
+      // 键盘布局：中文常用词（高频短语快捷输入）、拼音字母、英文数字、符号
+      var kbLayout = ref('zh');
+      var kbShift = ref(false);
+      var kbLayouts = {
+        zh: [
+          ['你好', '谢谢', '好的', '确定', '取消', '返回', '播放', '暂停'],
+          ['电视剧', '电影', '综艺', '动漫', '音乐', '新闻', '体育', '少儿'],
+          ['中央台', '卫视', '直播', '频道', '搜索', '设置', '网络', '蓝牙'],
+          ['上一集', '下一集', '快进', '快退', '收藏', '历史', '我的', '首页'],
+          ['今天', '明天', '现在', '时间', '天气', '音量', '亮度', '静音']
+        ],
+        pinyin: [
+          ['a','b','c','d','e','f','g','h'],
+          ['i','j','k','l','m','n','o','p'],
+          ['q','r','s','t','u','v','w','x'],
+          ['y','z','-','_','.',',','!','?']
+        ],
+        en: [
+          ['q','w','e','r','t','y','u','i','o','p'],
+          ['a','s','d','f','g','h','j','k','l'],
+          ['z','x','c','v','b','n','m',',','.','?','!','-']
+        ],
+        num: [
+          ['1','2','3','4','5','6','7','8','9','0'],
+          ['!','@','#','$','%','^','&','*','(',')'],
+          ['-','_','+','=','/',':',';',',','.','?']
+        ]
+      };
+      function kbType(ch) { text.value = (text.value || '') + ch; }
+      function kbBackspace() {
+        var v = text.value || '';
+        text.value = v.length ? v.slice(0, -1) : '';
+      }
+      function kbClear() { text.value = ''; }
+      function kbSetLayout(l) { kbLayout.value = l; kbShift.value = false; }
+      function kbToggleShift() { kbShift.value = !kbShift.value; }
+      function kbKey(ch) {
+        text.value = (text.value || '') + (kbShift.value ? ch.toUpperCase() : ch);
+        kbShift.value = false;
+      }
+
       function submitText() {
         var t = (text.value || '').trim();
         if (!t) return;
@@ -111,7 +153,9 @@
 
       return {
         text: text, sending: sending, onKeyDown: onKeyDown, onKeyUp: onKeyUp, onKeyClick: onKeyClick,
-        onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput
+        onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput,
+        kbLayout: kbLayout, kbShift: kbShift, kbLayouts: kbLayouts, kbType: kbType, kbBackspace: kbBackspace,
+        kbClear: kbClear, kbSetLayout: kbSetLayout, kbToggleShift: kbToggleShift, kbKey: kbKey
       };
     },
     template:
@@ -152,6 +196,30 @@
       '          <tv-action-btn label="清空输入" icon="Close" @click="clearInput"/>' +
       '        </div>' +
       '        <p class="tv-hint-text">提示：文字输入需要电视上已把「小盒精灵」设为当前输入法，且光标停在输入框里。</p>' +
+      '      </tv-card>' +
+      '      <tv-card title="屏幕键盘" icon="Grid">' +
+      '        <div class="tv-kb-layouts">' +
+      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'zh\' }" @click="kbSetLayout(\'zh\')">中文常用</button>' +
+      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'pinyin\' }" @click="kbSetLayout(\'pinyin\')">拼音</button>' +
+      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'en\' }" @click="kbSetLayout(\'en\')">英文</button>' +
+      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'num\' }" @click="kbSetLayout(\'num\')">数字符号</button>' +
+      '        </div>' +
+      '        <div v-if="kbLayout === \'zh\'" class="tv-kb-grid tv-kb-grid-zh">' +
+      '          <template v-for="(row, ri) in kbLayouts.zh" :key="\'zh\' + ri">' +
+      '            <button v-for="w in row" :key="w" type="button" class="tv-kb-key tv-kb-word" @click="kbType(w)">{{ w }}</button>' +
+      '          </template>' +
+      '        </div>' +
+      '        <div v-else class="tv-kb-grid">' +
+      '          <template v-for="(row, ri) in kbLayouts[kbLayout]" :key="\'row\' + ri">' +
+      '            <button v-for="ch in row" :key="ch" type="button" class="tv-kb-key" @click="kbKey(ch)">{{ kbShift ? ch.toUpperCase() : ch }}</button>' +
+      '          </template>' +
+      '        </div>' +
+      '        <div class="tv-kb-actions">' +
+      '          <button v-if="kbLayout === \'en\' || kbLayout === \'pinyin\'" type="button" class="tv-kb-key tv-kb-wide" @click="kbToggleShift">大写</button>' +
+      '          <button type="button" class="tv-kb-key tv-kb-wide" @click="kbBackspace">退格</button>' +
+      '          <button type="button" class="tv-kb-key tv-kb-wide" @click="kbClear">清空</button>' +
+      '          <button type="button" class="tv-kb-key tv-kb-wide tv-kb-send" @click="submitText">发送到电视</button>' +
+      '        </div>' +
       '      </tv-card>' +
       '    </div>' +
       '  </div>' +

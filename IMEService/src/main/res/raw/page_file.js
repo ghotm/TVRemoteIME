@@ -56,6 +56,62 @@
       function isSelected(p) { return selected.value.indexOf(p) >= 0; }
       function clearSelected() { selected.value = []; }
 
+      // 移动（剪切）暂存：记录待移动的路径
+      var moveSrc = ref(null);
+
+      function refresh() { load(path.value); }
+
+      function createFolder() {
+        var box = global.ElementPlus.ElMessageBox;
+        box.prompt('新文件夹名称', '新建文件夹', {
+          type: 'info', confirmButtonText: '创建', cancelButtonText: '取消',
+          inputPattern: /^[^/\\]{1,255}$/, inputErrorMessage: '名称不能包含 / 或 \\，长度 1-255'
+        }).then(function (r) {
+          return api.post('/file/mkdir', { targetPath: path.value, name: r.value });
+        }).then(function (data) {
+          if (data && data.success) { api.toast.ok('已创建'); load(path.value); }
+          else if (data) { api.toast.err(data.error || '创建失败'); }
+        }).catch(function () {});
+      }
+
+      function renameOrMove(p, oldName) {
+        var box = global.ElementPlus.ElMessageBox;
+        var isMove = moveSrc.value && moveSrc.value.length;
+        box.prompt(isMove ? ('移动 ' + moveSrc.value.length + ' 项到此目录（回车确认）') : '新名称', isMove ? '移动到当前目录' : '重命名 / 移动', {
+          type: 'info', confirmButtonText: isMove ? '移动' : '确定', cancelButtonText: '取消',
+          inputValue: isMove ? path.value : oldName,
+          inputPattern: /^[^/\\]{1,255}$/, inputErrorMessage: '名称不能包含 / 或 \\，长度 1-255'
+        }).then(function (r) {
+          if (isMove) {
+            // 剪切暂存：把所有暂存项移动到输入的目录
+            var targets = moveSrc.value.slice();
+            moveSrc.value = null;
+            return api.post('/file/cut', { targetPath: r.value, paths: targets.join('|') }).then(function (d) {
+              if (d === 'ok') { api.toast.ok('移动完成'); load(path.value); }
+            });
+          }
+          return api.post('/file/rename', { path: p, name: path.value + '|' + r.value }).then(function (data) {
+            if (data && data.success) { api.toast.ok('已重命名'); load(path.value); }
+            else if (data) { api.toast.err(data.error || '操作失败'); }
+          });
+        }).catch(function () {});
+      }
+
+      function startMove() {
+        if (!selected.value.length) { api.toast.warn('请先勾选要移动的项'); return; }
+        moveSrc.value = selected.value.slice();
+        api.toast.info('已放入待移动列表，进入目标目录后点「粘贴到此处」');
+      }
+
+      function pasteMove() {
+        if (!moveSrc.value || !moveSrc.value.length) return;
+        var targets = moveSrc.value.slice();
+        moveSrc.value = null;
+        api.post('/file/cut', { targetPath: path.value, paths: targets.join('|') }).then(function (d) {
+          if (d === 'ok') { api.toast.ok('移动完成'); load(path.value); }
+        });
+      }
+
       function deleteOne(targetPath, targetName) {
         var box = global.ElementPlus.ElMessageBox;
         box.confirm('确定要删除「' + targetName + '」吗？', '删除文件', {
@@ -184,25 +240,29 @@
         load: load, loadDisk: loadDisk, enter: enter, goUp: goUp, toggle: toggle,
         isSelected: isSelected, clearSelected: clearSelected, doAction: doAction,
         installApks: installApks, play: play, downloadUrl: downloadUrl,
-        chooseUpload: chooseUpload, onUploadChange: onUploadChange, clearCache: clearCache, deleteOne: deleteOne
+        chooseUpload: chooseUpload, onUploadChange: onUploadChange, clearCache: clearCache, deleteOne: deleteOne, refresh: refresh, createFolder: createFolder, renameOrMove: renameOrMove, startMove: startMove, pasteMove: pasteMove, moveSrc: moveSrc
       };
     },
     template:
-      '<div class="tv-page">' +
-      '  <tv-page-head title="文件管理" subtitle="浏览电视上的文件，上传或下载，安装 APK，播放视频">' +
+      '<div class="tv-page tv-file-page">' +
+      '  <tv-page-head title="文件管理" subtitle="浏览、上传、新建、移动、重命名、删除电视上的文件与文件夹">' +
       '    <template #right>' +
       '      <tv-pill v-if="disk" tone="neutral" icon="Coin">{{ \'可用 \' + $formatSize(disk.availableBytes) + \' / 共 \' + $formatSize(disk.totalBytes) }}</tv-pill>' +
-      '      <tv-action-btn label="进入当前文件夹" icon="Upload" @click="chooseUpload"/>' +
       '      <tv-action-btn label="清除传送缓存" icon="Delete" type="danger" plain @click="clearCache"/>' +
-      '      <input ref="fileInput" type="file" class="tv-hidden-input" @change="onUploadChange">' +
       '    </template>' +
       '  </tv-page-head>' +
 
-      '  <tv-card title="当前位置" icon="FolderOpened">' +
-      '    <template #extra>' +
-      '      <tv-action-btn v-if="parent !== null" label="返回上一级" icon="ArrowUp" @click="goUp"/>' +
-      '      <tv-action-btn label="刷新" icon="Refresh" @click="load(path)"/>' +
-      '    </template>' +
+      '  <tv-card class="tv-file-card" padding="14px 14px 10px">' +
+      '    <div class="tv-file-toolbar">' +
+      '      <tv-action-btn v-if="parent !== null" label="返回上一级" icon="ArrowUp" type="primary" @click="goUp"/>' +
+      '      <tv-action-btn v-else label="返回上一级" icon="ArrowUp" disabled/>' +
+      '      <tv-action-btn label="新建文件夹" icon="FolderAdd" type="primary" plain @click="createFolder"/>' +
+      '      <tv-action-btn label="上传文件" icon="Upload" type="primary" plain @click="chooseUpload"/>' +
+      '      <tv-action-btn v-if="moveSrc && moveSrc.length" label="粘贴（移动 {{ moveSrc.length }} 项）" icon="FolderChecked" type="success" @click="pasteMove"/>' +
+      '      <tv-action-btn v-else label="移动所选" icon="Rank" :disabled="!selected.length" @click="startMove"/>' +
+      '      <tv-action-btn label="刷新" icon="Refresh" @click="refresh"/>' +
+      '      <input ref="fileInput" type="file" class="tv-hidden-input" @change="onUploadChange">' +
+      '    </div>' +
       '    <div class="tv-path-bar"><tv-icon name="Folder" :size="20"/><span>{{ path || \'/\' }}</span></div>' +
       '    <div v-if="uploading" class="tv-upload-progress">' +
       '      <tv-progress :percent="uploadPercent" :status="\'正在上传 \' + uploadName"/>' +
@@ -211,35 +271,41 @@
       '      <span class="tv-selected-count">已选 {{ selected.length }} 项</span>' +
       '      <tv-action-btn label="安装 APK" icon="Download" type="primary" @click="installApks"/>' +
       '      <tv-action-btn label="复制到当前" icon="CopyDocument" @click="doAction(\'copy\')"/>' +
-      '      <tv-action-btn label="剪切到当前" icon="Scissors" @click="doAction(\'cut\')"/>' +
-      '      <tv-action-btn label="删除" icon="Delete" type="danger" @click="doAction(\'delete\')"/>' +
+      '      <tv-action-btn label="移动到当前" icon="Rank" @click="doAction(\'cut\')"/>' +
+      '      <tv-action-btn label="删除所选" icon="Delete" type="danger" @click="doAction(\'delete\')"/>' +
       '      <tv-action-btn label="取消选择" icon="Close" @click="clearSelected"/>' +
       '    </div>' +
-      '    <div v-if="loading" class="tv-loading">正在读取文件夹…</div>' +
-      '    <tv-empty v-else-if="!dirs.length && !files.length" icon="Folder" text="这个文件夹是空的" hint="可以上传文件到这里"/>' +
-      '    <div v-else class="tv-file-list">' +
-      '      <div v-for="d in dirs" :key="\'d\' + d.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(d.path) }" role="button" tabindex="0" @click="enter(d)" @keyup.enter="enter(d)">' +
-      '        <button class="tv-check" :class="{ on: isSelected(d.path) }" :aria-label="\'选择文件夹 \' + d.name" @click.stop="toggle(d.path)">' +
-      '          <tv-icon v-if="isSelected(d.path)" name="Check" :size="18"/>' +
-      '        </button>' +
-      '        <tv-icon name="Folder" :size="26"/>' +
-      '        <span class="tv-file-open">{{ d.name }}</span>' +
-      '        <tv-pill tone="neutral">文件夹</tv-pill>' +
-      '        <tv-action-btn label="删除" icon="Delete" type="danger" plain size="small" @click.stop="deleteOne(d.path, d.name)"/>' +
-      '      </div>' +
-      '      <div v-for="f in files" :key="\'f\' + f.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(f.path) }" role="button" tabindex="0" @click="toggle(f.path)" @keyup.enter="toggle(f.path)">' +
-      '        <button class="tv-check" :class="{ on: isSelected(f.path) }" :aria-label="\'选择文件 \' + f.name" @click.stop="toggle(f.path)">' +
-      '          <tv-icon v-if="isSelected(f.path)" name="Check" :size="18"/>' +
-      '        </button>' +
-      '        <tv-icon :name="f.isMedia ? \'VideoCamera\' : \'Document\'" :size="26"/>' +
-      '        <div class="tv-file-main">' +
-      '          <div class="tv-file-name">{{ f.name }}</div>' +
-      '          <div class="tv-file-meta">{{ $formatSize(f.size) }}</div>' +
+      '    <div class="tv-file-scroll">' +
+      '      <div v-if="loading" class="tv-loading">正在读取文件夹…</div>' +
+      '      <tv-empty v-else-if="!dirs.length && !files.length" icon="Folder" text="这个文件夹是空的" hint="可以上传文件、新建文件夹到这里"/>' +
+      '      <div v-else class="tv-file-list">' +
+      '        <div v-for="d in dirs" :key="\'d\' + d.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(d.path) }" role="button" tabindex="0" @click="enter(d)" @keyup.enter="enter(d)">' +
+      '          <button class="tv-check" :class="{ on: isSelected(d.path) }" :aria-label="\'选择文件夹 \' + d.name" @click.stop="toggle(d.path)">' +
+      '            <tv-icon v-if="isSelected(d.path)" name="Check" :size="18"/>' +
+      '          </button>' +
+      '          <tv-icon name="Folder" :size="26"/>' +
+      '          <span class="tv-file-open">{{ d.name }}</span>' +
+      '          <tv-pill tone="neutral">文件夹</tv-pill>' +
+      '          <div class="tv-file-btns">' +
+      '            <tv-action-btn label="重命名" icon="EditPen" @click.stop="renameOrMove(d.path, d.name)"/>' +
+      '            <tv-action-btn label="删除" icon="Delete" type="danger" plain @click.stop="deleteOne(d.path, d.name)"/>' +
+      '          </div>' +
       '        </div>' +
-      '        <div class="tv-file-btns">' +
-      '          <tv-action-btn v-if="f.isMedia" label="播放" icon="VideoPlay" @click.stop="play(f)"/>' +
-      '          <a class="tv-link-btn" :href="downloadUrl(f)" target="_blank" rel="noopener" @click.stop>下载</a>' +
-      '          <tv-action-btn label="删除" icon="Delete" type="danger" plain size="small" @click.stop="deleteOne(f.path, f.name)"/>' +
+      '        <div v-for="f in files" :key="\'f\' + f.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(f.path) }" role="button" tabindex="0" @click="toggle(f.path)" @keyup.enter="toggle(f.path)">' +
+      '          <button class="tv-check" :class="{ on: isSelected(f.path) }" :aria-label="\'选择文件 \' + f.name" @click.stop="toggle(f.path)">' +
+      '            <tv-icon v-if="isSelected(f.path)" name="Check" :size="18"/>' +
+      '          </button>' +
+      '          <tv-icon :name="f.isMedia ? \'VideoCamera\' : \'Document\'" :size="26"/>' +
+      '          <div class="tv-file-main">' +
+      '            <div class="tv-file-name">{{ f.name }}</div>' +
+      '            <div class="tv-file-meta">{{ $formatSize(f.size) }}</div>' +
+      '          </div>' +
+      '          <div class="tv-file-btns">' +
+      '            <tv-action-btn v-if="f.isMedia" label="播放" icon="VideoPlay" @click.stop="play(f)"/>' +
+      '            <a class="tv-link-btn" :href="downloadUrl(f)" target="_blank" rel="noopener" @click.stop>下载</a>' +
+      '            <tv-action-btn label="重命名" icon="EditPen" @click.stop="renameOrMove(f.path, f.name)"/>' +
+      '            <tv-action-btn label="删除" icon="Delete" type="danger" plain @click.stop="deleteOne(f.path, f.name)"/>' +
+      '          </div>' +
       '        </div>' +
       '      </div>' +
       '    </div>' +

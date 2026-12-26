@@ -407,3 +407,45 @@ img { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- 文件管理：固定高度、列表内部滚动、工具栏固定在顶部 ---------- */
+.tv-file-page { display: flex; flex-direction: column; }
+.tv-file-card { display: flex; flex-direction: column; gap: 10px; }
+.tv-file-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.tv-file-scroll {
+	height: calc(100vh - 360px);
+	min-height: 260px;
+	max-height: 640px;
+	overflow-y: auto;
+	padding-right: 6px;
+	margin-top: 4px;
+	-webkit-overflow-scrolling: touch;
+}
+.tv-file-scroll .tv-file-list { margin-top: 0; }
+.tv-file-scroll .tv-loading, .tv-file-scroll .tv-empty { padding: 24px 0; }
+.tv-file-item .tv-file-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.tv-file-row .tv-file-open { flex: 1 1 auto; }
+@media (max-width: 640px) {
+	.tv-file-scroll { height: calc(100vh - 420px); min-height: 220px; }
+	.tv-file-item { flex-wrap: wrap; }
+	.tv-file-item .tv-file-btns { flex: 1 1 100%; justify-content: flex-end; }
+}
+
+/* ---------- 输入遥控：屏幕虚拟键盘 ---------- */
+.tv-kb-layouts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.tv-kb-tab { min-height: 40px; padding: 6px 14px; border: 2px solid var(--c-border); border-radius: 999px; background: #fff; font-size: 15px; font-weight: 600; color: var(--c-text-2, #42566a); cursor: pointer; }
+.tv-kb-tab.active { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+.tv-kb-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
+.tv-kb-grid-zh { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tv-kb-key { min-height: 44px; padding: 6px 4px; border: 2px solid var(--c-border); border-radius: 10px; background: #F6FBFE; font-size: 16px; font-weight: 600; color: var(--c-text); cursor: pointer; touch-action: manipulation; }
+.tv-kb-key:hover { background: var(--c-primary-soft, #EAF3F9); }
+.tv-kb-key:active { background: var(--c-primary); color: #fff; }
+.tv-kb-word { font-size: 16px; }
+.tv-kb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.tv-kb-wide { flex: 1 1 80px; }
+.tv-kb-send { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+@media (max-width: 640px) {
+	.tv-kb-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+	.tv-kb-grid-zh { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	.tv-kb-key { min-height: 42px; font-size: 15px; }
+}

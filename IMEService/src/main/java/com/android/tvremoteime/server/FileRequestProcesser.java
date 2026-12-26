@@ -50,6 +50,8 @@ public class FileRequestProcesser  implements RequestProcesser {
                 case "/file/delete":
                 case "/file/upload":
                 case "/file/install":
+                case "/file/mkdir":
+                case "/file/rename":
                     return true;
             }
         }
@@ -90,6 +92,10 @@ public class FileRequestProcesser  implements RequestProcesser {
                         batchInstallApk(paths);
                     }
                     return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":true}");
+                case "/file/mkdir":
+                    return mkdirFile(params.get("targetPath"), params.get("name"));
+                case "/file/rename":
+                    return renameFile(params.get("path"), params.get("name"));
             }
         }
         return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.NOT_FOUND, "Error 404, file not found.");
@@ -214,6 +220,69 @@ public class FileRequestProcesser  implements RequestProcesser {
         } catch (IOException e) {
             return false;
         }
+    }
+
+    /** 文件名合法性：禁止路径分隔符与相对引用，仅保留常见字符 */
+    private static boolean isValidName(String name){
+        if (TextUtils.isEmpty(name)) return false;
+        if (name.contains("/") || name.contains("\\")) return false;
+        if (name.contains("..")) return false;
+        name = name.trim();
+        return !TextUtils.isEmpty(name) && name.length() <= 255;
+    }
+
+    /** 在 targetPath 目录下新建文件夹 */
+    private NanoHTTPD.Response mkdirFile(String targetPath, String name){
+        if (!isValidName(name)) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"名称不合法\"}");
+        }
+        File dir = securityManager.getSafeFile(targetPath);
+        if (dir == null) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"Invalid path\"}");
+        }
+        File newDir = new File(dir, name.trim());
+        boolean ok = newDir.mkdir() || (newDir.exists() && newDir.isDirectory());
+        if (ok) scanDirToMediaStore(newDir.getParentFile());
+        return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":" + (ok ? "true" : "false") + "}");
+    }
+
+    /** 重命名/移动单个文件或目录到 targetPath 目录下的新名字（同目录即重命名，跨目录即移动） */
+    private NanoHTTPD.Response renameFile(String sourcePath, String newNameWithTarget){
+        // newNameWithTarget 格式："targetPath|newName"，与批量接口的 '|' 分隔保持一致
+        if (TextUtils.isEmpty(newNameWithTarget)) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"参数缺失\"}");
+        }
+        int idx = newNameWithTarget.lastIndexOf('|');
+        if (idx <= 0) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"参数格式错误\"}");
+        }
+        String targetPath = newNameWithTarget.substring(0, idx);
+        String newName = newNameWithTarget.substring(idx + 1);
+        if (!isValidName(newName)) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"名称不合法\"}");
+        }
+        File source = securityManager.getSafeFile(sourcePath);
+        File targetDir = securityManager.getSafeFile(targetPath);
+        if (source == null || targetDir == null || !source.exists() || !targetDir.isDirectory()) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"Invalid path\"}");
+        }
+        File target = new File(targetDir, newName.trim());
+        if (target.exists()) {
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":false,\"error\":\"目标已存在同名文件\"}");
+        }
+        boolean ok = source.renameTo(target);
+        if (!ok) {
+            // 跨挂载点 rename 失败：文件用流式复制+删除回退（目录不回退，提示失败）
+            if (!source.isDirectory()) {
+                ok = copyFileStream(source, target);
+                if (ok) source.delete();
+            }
+        }
+        if (ok) {
+            scanDirToMediaStore(target.getParentFile());
+            scanFileToMediaStore(target.getAbsolutePath());
+        }
+        return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, "{\"success\":" + (ok ? "true" : "false") + (ok ? "" : ",\"error\":\"移动失败（可能跨磁盘）\"") + "}");
     }
 
     private void batchDeleteFile(String paths){
