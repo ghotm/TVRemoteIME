@@ -200,9 +200,16 @@ public class AdbHelper {
      * 异步触发连接建立（不阻塞调用方）。命令行按键/文本在无直连通道时走这里，
      * 由后台线程完成 try2Connect，成功后 sendDataThread 会继续处理队列。
      */
+    private volatile long lastConnectAttemptAt = 0;
+
     public void triggerConnect() {
-        if (connection != null || connecting || !running) return;
-        connecting = true;
+        long now = System.currentTimeMillis();
+        synchronized (this) {
+            // 重试节流：上次失败后不足 5 秒不再重复弹出连接/授权
+            if (connection != null || connecting || !running || now - lastConnectAttemptAt < 5000) return;
+            connecting = true;
+            lastConnectAttemptAt = now;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {

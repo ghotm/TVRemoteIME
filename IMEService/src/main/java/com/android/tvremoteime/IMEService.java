@@ -342,7 +342,9 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 				Intent i = new Intent(Intent.ACTION_MAIN);
 				i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 				i.addCategory(Intent.CATEGORY_HOME);
-				this.startActivity(i);
+				try {
+					this.startActivity(i);
+				} catch (Exception ignore) { }
 			}
 		}else {
 			sendDownUpKeyEvents(keyCode);
