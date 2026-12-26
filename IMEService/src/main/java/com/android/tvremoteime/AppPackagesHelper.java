@@ -361,7 +361,7 @@ public class AppPackagesHelper {
             ResolveInfo resolveInfo = pm.resolveActivity(probe, 0);
             if(resolveInfo != null && resolveInfo.activityInfo != null){
                 Intent launchIntent = new Intent(Intent.ACTION_MAIN);
-                launchIntent.setClassName(packageName, resolveInfo.activityInfo.className);
+                launchIntent.setClassName(packageName, resolveInfo.activityInfo.name);
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 return launchIntent;
             }
