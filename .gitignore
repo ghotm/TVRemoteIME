@@ -93,3 +93,4 @@ proguardMapping.txt
 keystore.properties
 keystore/*.p12
 keystore/base64.txt
+.opencode/

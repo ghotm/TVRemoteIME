@@ -141,6 +141,20 @@ public class RemoteServer extends NanoHTTPD
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/ic_dl_folder.png", R.raw.ic_dl_folder, "image/png"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/ic_dl_other.png", R.raw.ic_dl_other, "image/png"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/ic_dl_video.png", R.raw.ic_dl_video, "image/png"));
+        // Vue 3 + Element Plus 前端（全局 script 引入，无构建）
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/vue_global_prod.js", R.raw.vue_global_prod, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/element_plus_full_min.js", R.raw.element_plus_full_min, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/element_plus.css", R.raw.element_plus, "text/css"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/element_plus_zh_cn_min.js", R.raw.element_plus_zh_cn_min, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/element_plus_icons_iife_min.js", R.raw.element_plus_icons_iife_min, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/app_api.js", R.raw.app_api, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/app_ui.js", R.raw.app_ui, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/app.js", R.raw.app, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_app.js", R.raw.page_app, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_file.js", R.raw.page_file, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_video.js", R.raw.page_video, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_movie.js", R.raw.page_movie, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/app_shell.js", R.raw.app_shell, "application/x-javascript"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/favicon.ico", R.drawable.ic_launcher, "image/x-icon"));
         this.getRequestProcessers.add(new FileRequestProcesser(this.mContext));
         this.getRequestProcessers.add(new AppIconRequestProcesser(this.mContext));
