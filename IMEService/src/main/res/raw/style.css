@@ -251,7 +251,15 @@ img { max-width: 100%; }
 .tv-app-pkg { font-size: 14px; color: var(--c-muted); word-break: break-all; }
 .tv-app-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: 0 0 auto; }
 @media (max-width: 640px) { .tv-app-item { flex-wrap: wrap; } .tv-app-info { flex: 1 1 60%; } .tv-app-actions { flex: 1 1 100%; justify-content: flex-end; } }
-.tv-check { display: inline-flex; align-items: center; gap: 8px; }
+.tv-check {
+	display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+	width: 32px; height: 32px; min-width: 32px; padding: 0; flex: 0 0 32px;
+	border: 2px solid #7FB5D6; border-radius: 8px; background: #FFFFFF;
+	color: #FFFFFF; cursor: pointer; touch-action: manipulation;
+}
+.tv-check:hover { border-color: var(--c-primary); background: var(--c-primary-soft, #EAF3F9); }
+.tv-check.on { background: var(--c-primary); border-color: var(--c-primary); }
+.tv-check:focus-visible { outline: none; box-shadow: 0 0 0 3px #FDE68A; }
 
 /* ---------- 文件管理 ---------- */
 .tv-path-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--c-primary-soft); border-radius: var(--r-md); font-size: 17px; font-weight: 700; word-break: break-all; }
