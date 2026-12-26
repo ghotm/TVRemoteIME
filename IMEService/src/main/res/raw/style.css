@@ -267,7 +267,8 @@ img { max-width: 100%; }
 .tv-file-row:focus-visible { outline: none; box-shadow: 0 0 0 3px #FDE68A; }
 .tv-file-row .tv-file-btn-del { flex: 0 0 auto; }
 .tv-file-meta { font-size: 14px; color: var(--c-muted); }
-.tv-file-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tv-file-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.tv-file-item .tv-action-btn { min-height: 40px; }
 .tv-file-actions { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 2px dashed #8DC4E4; border-radius: var(--r-md); background: #F5FBFF; }
 .tv-selected-count { font-size: 16px; font-weight: 700; color: var(--c-primary-dark); }
 .tv-upload-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
