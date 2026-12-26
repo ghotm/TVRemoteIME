@@ -54,14 +54,29 @@ public final class AdbUtil {
         if (data == null) {
             return false;
         }
-        if (isConnected(context)) {
-            AdbHelper helper = AdbHelper.getInstance();
-            if (helper != null) {
-                helper.sendData(data);
-                return true;
-            }
+        AdbHelper helper = prepare(context);
+        if (helper == null) {
+            return false;
         }
-        return false;
+        if (helper.isConnectedNow()) {
+            helper.sendData(data);
+            return true;
+        }
+        // 尚无直连 ADB 通道：先入队（保留给已授权的 adbd），同时后台尝试建立连接。
+        // 这样只要 ADB 授权可用，按键/文本就能通过本机 adbd 执行，不依赖默认输入法。
+        helper.sendData(data);
+        helper.triggerConnect();
+        return true;
+    }
+
+    /** 确保 AdbHelper 已创建并启动，返回单例 */
+    private static AdbHelper prepare(Context context) {
+        if (context == null) {
+            return null;
+        }
+        Context appContext = context.getApplicationContext();
+        AdbHelper helper = ensureStarted(appContext);
+        return helper;
     }
 
     /** 异步发送按键键值（如 KeyEvent.KEYCODE_DPAD_UP） */

@@ -42,6 +42,11 @@ public class AdbHelper {
         return running;
     }
 
+    /** 当前是否已建立可发送命令的 ADB 连接（不触发连接） */
+    public boolean isConnectedNow(){
+        return connection != null;
+    }
+
     public void init(Context context, String host, int port) {
         this.context = context;
         this.host = host;
@@ -189,6 +194,33 @@ public class AdbHelper {
         }
     }
 
+    private volatile boolean connecting = false;
+
+    /**
+     * 异步触发连接建立（不阻塞调用方）。命令行按键/文本在无直连通道时走这里，
+     * 由后台线程完成 try2Connect，成功后 sendDataThread 会继续处理队列。
+     */
+    public void triggerConnect() {
+        if (connection != null || connecting || !running) return;
+        connecting = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (connection != null) return;
+                    if (try2Connect()) {
+                        // 连接成功后立即处理积压队列，避免等待在 wait() 的发送线程被漏掉
+                        synchronized (sendDataDeque) {
+                            sendDataDeque.notifyAll();
+                        }
+                    }
+                } finally {
+                    connecting = false;
+                }
+            }
+        }, "adb-connect").start();
+    }
+
     private boolean try2Connect()
     {
         synchronized (connLock) {
@@ -312,8 +344,11 @@ public static boolean initService(Context context){
 			if(!instance.isRunning()){
 				instance.init(context, RemoteServer.getLocalIPAddress(context), Environment.adbServerPort);
 			}
-			// Only return true if actually connected to ADB
-			return instance.connection != null;
+			// 已有直连 ADB 通道返回 true；否则后台尝试建立连接（不阻塞调用方），
+			// 首次调用返回 false 表示「尚未连接」，调用方应使用 sendData 入队等待。
+			if(instance.connection != null) return true;
+			instance.triggerConnect();
+			return false;
 		}
 		return false;
 	}

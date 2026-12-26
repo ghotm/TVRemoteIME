@@ -377,12 +377,32 @@ public class AppPackagesHelper {
             if(intent == null){
                 return "error:未找到应用入口";
             }
+            // 后台 Service 上下文启动 Activity 在 Android 10+ 可能被系统静默拦截（不抛异常），
+            // 因此同时通过 ADB 通道用 am start 拉起（与桌面点图标等效），两路并行、互不影响。
+            String amResult = launchByAm(packageName, intent, context);
             context.startActivity(intent);
-            Log.i(IMEService.TAG, String.format("已运行应用包[%s]", packageName));
+            Log.i(IMEService.TAG, String.format("已运行应用包[%s] am=%s", packageName, amResult));
             return "ok";
         }catch (Exception ex){
             Log.e(IMEService.TAG, String.format("运行应用包[%s]出错", packageName), ex);
             return "error:" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+        }
+    }
+
+    /** 通过 ADB 执行 am start（带 --user 0 与 -n 组件），返回命令输出或 null */
+    private static String launchByAm(String packageName, Intent intent, Context context){
+        try {
+            StringBuilder cmd = new StringBuilder("am start --user 0 -a android.intent.action.MAIN");
+            if(intent.getComponent() != null){
+                cmd.append(" -n ").append(intent.getComponent().getPackageName())
+                        .append("/").append(intent.getComponent().getClassName());
+            } else {
+                cmd.append(" -p ").append(packageName);
+            }
+            cmd.append(" -c android.intent.category.LAUNCHER");
+            return AdbUtil.execShell(context, cmd.toString(), 3000);
+        } catch (Throwable t) {
+            return null;
         }
     }
     /**

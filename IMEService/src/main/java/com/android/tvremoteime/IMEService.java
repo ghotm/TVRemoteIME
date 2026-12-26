@@ -267,10 +267,12 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 										case KEY_ACTION_UP:
 											// 收到 UP，无条件取消超时兜底
 											handler.removeCallbacks(keyAutoUpRunnable);
+											// 只有「本次 DOWN 确实通过 IME 送过 DOWN」时才补发 UP，
+											// 避免无输入连接时只发 UP 或与 ADB/焦点通道重复
 											if(lastKeyDownSentViaAdb) {
 												// 该按键 DOWN 走 ADB 通道时已自带 down+up，UP 不再向 IME 发送且不重复
 												lastKeyDownSentViaAdb = false;
-											} else if(ic != null) {
+											} else if(ic != null && lastKeyDownCode == kc) {
 												ic.sendKeyEvent(new KeyEvent(eventTime, eventTime,
 													KeyEvent.ACTION_UP, kc, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
 													KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
@@ -334,11 +336,14 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 			Environment.debug(TAG, "send-key-code:" + keyCode);
 		}
 		if(keyCode == KeyEvent.KEYCODE_HOME){
-			//拦截HOME键
-			Intent i = new Intent(Intent.ACTION_MAIN);
-			i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-			i.addCategory(Intent.CATEGORY_HOME);
-			this.startActivity(i);
+			// 优先通过 ADB 发送 HOME 键事件（后台 Service startActivity 在 Android 10+ 可能被拦截）
+			if(!isSendToAdbService(KeyEvent.KEYCODE_HOME)) {
+				// 拦截HOME键
+				Intent i = new Intent(Intent.ACTION_MAIN);
+				i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+				i.addCategory(Intent.CATEGORY_HOME);
+				this.startActivity(i);
+			}
 		}else {
 			sendDownUpKeyEvents(keyCode);
 		}
