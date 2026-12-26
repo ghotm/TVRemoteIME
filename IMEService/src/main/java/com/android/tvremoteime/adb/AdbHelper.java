@@ -101,7 +101,7 @@ public class AdbHelper {
                                 e.printStackTrace();
                             }
                             if (sendDataDeque.size() > 0) {
-                                data = sendDataDeque.pop();
+                                data = sendDataDeque.poll();
                             }else{
                                 continue;
                             }
@@ -277,7 +277,9 @@ public class AdbHelper {
 
                 connection.connect();
                 Log.i(TAG, "adb已连接成功。");
-                Environment.toastInHandler(adbHelper.context, context.getString(R.string.app_name)  + "和adb服务已连接成功。");
+                if (adbHelper.context != null) {
+                    Environment.toastInHandler(adbHelper.context, context.getString(R.string.app_name)  + "和adb服务已连接成功。");
+                }
                 return true;
             }catch(Exception e) {
                 Log.e(TAG, "adb连接失败，错误信息。" + e.toString(), e);
@@ -289,7 +291,8 @@ public class AdbHelper {
 
     public void sendData(Object data){
         synchronized (sendDataDeque) {
-            sendDataDeque.push(data);
+            // FIFO：offer/poll 保证按键/文本按发送顺序执行（push/pop 是 LIFO 会导致倒序回放）
+            sendDataDeque.offer(data);
             sendDataDeque.notifyAll();
         }
     }

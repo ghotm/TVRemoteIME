@@ -48,7 +48,8 @@ public final class AdbUtil {
 
     /**
      * 异步发送数据：Integer = 按键键值；String 以 "shell:" 开头 = 原始 shell 命令；其余 = 文本输入。
-     * @return 是否已交给 ADB 通道发送
+     * 返回真实投递状态：仅当 ADB 已连接且命令已入队时返回 true；
+     * 未连接时触发后台建连并返回 false（调用方应保留 IME / startActivity 后备通道）。
      */
     public static boolean sendData(Context context, Object data) {
         if (data == null) {
@@ -62,11 +63,10 @@ public final class AdbUtil {
             helper.sendData(data);
             return true;
         }
-        // 尚无直连 ADB 通道：先入队（保留给已授权的 adbd），同时后台尝试建立连接。
-        // 这样只要 ADB 授权可用，按键/文本就能通过本机 adbd 执行，不依赖默认输入法。
-        helper.sendData(data);
+        // 尚无直连 ADB 通道：后台尝试建立连接（首次连接将触发设备授权弹窗），
+        // 但不入队、不返回 true——保留调用方的 IME / startActivity / Runtime.exec 后备路径。
         helper.triggerConnect();
-        return true;
+        return false;
     }
 
     /** 确保 AdbHelper 已创建并启动，返回单例 */

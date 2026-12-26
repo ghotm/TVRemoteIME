@@ -198,9 +198,11 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 	}
 
 	private boolean isSendToAdbService(Object data){
+		// ADB 通道的真实投递语义：仅当 ADB 已连接且命令已入队时才返回 true；
+		// 未连接时 AdbUtil.sendData 仅触发后台建连（首次连接触发设备授权弹窗）并返回 false，
+		// 调用方据此回退 IME / startActivity 后备通道，避免后备被短路成死代码。
 		return AdbUtil.sendData(getApplicationContext(), data);
 	}
-
 	private void startRemoteServer(){
 		do {
 			mServer = new RemoteServer(RemoteServer.serverPort, this);

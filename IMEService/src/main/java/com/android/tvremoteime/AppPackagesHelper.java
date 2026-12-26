@@ -378,10 +378,19 @@ public class AppPackagesHelper {
                 return "error:未找到应用入口";
             }
             // 后台 Service 上下文启动 Activity 在 Android 10+ 可能被系统静默拦截（不抛异常），
-            // 因此同时通过 ADB 通道用 am start 拉起（与桌面点图标等效），两路并行、互不影响。
-            String amResult = launchByAm(packageName, intent, context);
-            context.startActivity(intent);
-            Log.i(IMEService.TAG, String.format("已运行应用包[%s] am=%s", packageName, amResult));
+            // 因此同时通过 ADB 通道用 am start 拉起（与桌面点图标等效）。
+            // 说明：am 调用必须放后台线程，避免持 ADB 连接锁阻塞按键发送。
+            try {
+                context.startActivity(intent);
+            } catch (Exception ignore) { }
+            final Intent amIntent = intent;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String amResult = launchByAm(packageName, amIntent, context);
+                    Log.i(IMEService.TAG, String.format("已运行应用包[%s] am=%s", packageName, amResult));
+                }
+            }, "am-start").start();
             return "ok";
         }catch (Exception ex){
             Log.e(IMEService.TAG, String.format("运行应用包[%s]出错", packageName), ex);
@@ -394,12 +403,13 @@ public class AppPackagesHelper {
         try {
             StringBuilder cmd = new StringBuilder("am start --user 0 -a android.intent.action.MAIN");
             if(intent.getComponent() != null){
+                // 显式组件：已确定目标 Activity，不再附加 LAUNCHER category（避免 leanback 入口语义错位）
                 cmd.append(" -n ").append(intent.getComponent().getPackageName())
                         .append("/").append(intent.getComponent().getClassName());
             } else {
-                cmd.append(" -p ").append(packageName);
+                cmd.append(" -p ").append(packageName)
+                        .append(" -c android.intent.category.LAUNCHER");
             }
-            cmd.append(" -c android.intent.category.LAUNCHER");
             return AdbUtil.execShell(context, cmd.toString(), 3000);
         } catch (Throwable t) {
             return null;
