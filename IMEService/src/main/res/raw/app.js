@@ -68,6 +68,7 @@
         if (e.type === 'touchstart') e.preventDefault(); // 阻止合成 mouse 事件导致双发
         suppressClickUntil = Date.now() + 600;
         sendKeyAction(code, 1);
+        if (kbFocused.value && (code === 19 || code === 20 || code === 21 || code === 22 || code === 23)) kbOnDpad(code);
       }
       function onKeyUp(e, code) {
         if (e.type === 'touchend') e.preventDefault();
@@ -77,48 +78,88 @@
         if (Date.now() < suppressClickUntil) return;
         sendKey(code);
       }
-      function onTap(code) { sendKey(code); } // 单击类控制键（返回/菜单/音量等）
+      function onTap(code) {
+        sendKey(code);
+        if (kbFocused.value && (code === 19 || code === 20 || code === 21 || code === 22 || code === 23)) kbOnDpad(code);
+      } // 单击类控制键（返回/菜单/音量等）
 
-      // ---------- 屏幕虚拟键盘（解决电视端未设输入法 / 不支持中文输入时文字无法输入的问题）----------
-      // 键盘布局：中文常用词（高频短语快捷输入）、拼音字母、英文数字、符号
-      var kbLayout = ref('zh');
+      // ---------- 虚拟键盘（与电视端键盘一致：底部网格布局，用方向键在按键间移动、按「确定」输入）----------
+      // 电视端无法输入中文时，也可以用方向遥控在 TV 屏幕上对着本键盘移动光标选字
+      // 布局：每个按键有 (row, col)，光标位置为 {row, col}，随电视发送的方向键同步移动。
+      var kbLayout = ref('en');
       var kbShift = ref(false);
+      var kbCursor = reactive({ row: 0, col: 0 });
       var kbLayouts = {
-        zh: [
-          ['你好', '谢谢', '好的', '确定', '取消', '返回', '播放', '暂停'],
-          ['电视剧', '电影', '综艺', '动漫', '音乐', '新闻', '体育', '少儿'],
-          ['中央台', '卫视', '直播', '频道', '搜索', '设置', '网络', '蓝牙'],
-          ['上一集', '下一集', '快进', '快退', '收藏', '历史', '我的', '首页'],
-          ['今天', '明天', '现在', '时间', '天气', '音量', '亮度', '静音']
-        ],
-        pinyin: [
-          ['a','b','c','d','e','f','g','h'],
-          ['i','j','k','l','m','n','o','p'],
-          ['q','r','s','t','u','v','w','x'],
-          ['y','z','-','_','.',',','!','?']
-        ],
         en: [
           ['q','w','e','r','t','y','u','i','o','p'],
           ['a','s','d','f','g','h','j','k','l'],
-          ['z','x','c','v','b','n','m',',','.','?','!','-']
+          ['SHIFT','z','x','c','v','b','n','m','DEL'],
+          ['NUM','空格','_','-','.','@','SEND']
         ],
         num: [
           ['1','2','3','4','5','6','7','8','9','0'],
           ['!','@','#','$','%','^','&','*','(',')'],
-          ['-','_','+','=','/',':',';',',','.','?']
+          ['-','_','+','=','/',':',';',',','.','?'],
+          ['ABC','空格','DEL','SEND']
         ]
       };
-      function kbType(ch) { text.value = (text.value || '') + ch; }
+      function kbRows() { return kbLayouts[kbLayout.value] || kbLayouts.en; }
+      function kbCellText(ch) {
+        if (ch === 'SHIFT') return '大写';
+        if (ch === 'DEL') return '退格';
+        if (ch === 'NUM') return '数字';
+        if (ch === 'ABC') return '字母';
+        if (ch === 'SEND') return '发送到电视';
+        if (ch === '空格') return '空格';
+        return kbShift.value ? ch.toUpperCase() : ch;
+      }
+      function kbClampCursor() {
+        var rows = kbRows();
+        if (kbCursor.row >= rows.length) kbCursor.row = rows.length - 1;
+        if (kbCursor.row < 0) kbCursor.row = 0;
+        var cols = rows[kbCursor.row].length;
+        if (kbCursor.col >= cols) kbCursor.col = cols - 1;
+        if (kbCursor.col < 0) kbCursor.col = 0;
+      }
+      function kbMoveCursor(dr, dc) {
+        kbClampCursor();
+        var rows = kbRows();
+        kbCursor.row = Math.min(rows.length - 1, Math.max(0, kbCursor.row + dr));
+        kbCursor.col = Math.min(rows[kbCursor.row].length - 1, Math.max(0, kbCursor.col + dc));
+      }
+      function kbPressCurrent() {
+        kbClampCursor();
+        var rows = kbRows();
+        var ch = rows[kbCursor.row][kbCursor.col];
+        kbPress(ch);
+      }
+      function kbPress(ch) {
+        if (ch === 'SHIFT') { kbShift.value = !kbShift.value; return; }
+        if (ch === 'NUM') { kbLayout.value = 'num'; kbCursor.row = 0; kbCursor.col = 0; return; }
+        if (ch === 'ABC') { kbLayout.value = 'en'; kbCursor.row = 0; kbCursor.col = 0; return; }
+        if (ch === 'DEL') { kbBackspace(); return; }
+        if (ch === 'SEND') { submitText(); return; }
+        if (ch === '空格') { text.value = (text.value || '') + ' '; return; }
+        text.value = (text.value || '') + (kbShift.value ? String(ch).toUpperCase() : ch);
+        kbShift.value = false;
+      }
       function kbBackspace() {
         var v = text.value || '';
         text.value = v.length ? v.slice(0, -1) : '';
       }
       function kbClear() { text.value = ''; }
-      function kbSetLayout(l) { kbLayout.value = l; kbShift.value = false; }
-      function kbToggleShift() { kbShift.value = !kbShift.value; }
-      function kbKey(ch) {
-        text.value = (text.value || '') + (kbShift.value ? ch.toUpperCase() : ch);
-        kbShift.value = false;
+      function kbSetLayout(l) { kbLayout.value = l; kbCursor.row = 0; kbCursor.col = 0; kbShift.value = false; }
+
+      // 电视方向键/hover 也能移动键盘光标：方向控制键调用 onTap 时先处理光标
+      var kbFocused = ref(true);
+      function kbOnDpad(code) {
+        if (!kbFocused.value) return false;
+        if (code === 19) { kbMoveCursor(-1, 0); return true; }
+        if (code === 20) { kbMoveCursor(1, 0); return true; }
+        if (code === 21) { kbMoveCursor(0, -1); return true; }
+        if (code === 22) { kbMoveCursor(0, 1); return true; }
+        if (code === 23) { kbPressCurrent(); return true; }
+        return false;
       }
 
       function submitText() {
@@ -154,8 +195,8 @@
       return {
         text: text, sending: sending, onKeyDown: onKeyDown, onKeyUp: onKeyUp, onKeyClick: onKeyClick,
         onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput,
-        kbLayout: kbLayout, kbShift: kbShift, kbLayouts: kbLayouts, kbType: kbType, kbBackspace: kbBackspace,
-        kbClear: kbClear, kbSetLayout: kbSetLayout, kbToggleShift: kbToggleShift, kbKey: kbKey
+        kbLayout: kbLayout, kbShift: kbShift, kbCursor: kbCursor, kbLayouts: kbLayouts, kbRows: kbRows, kbCellText: kbCellText,
+        kbPress: kbPress, kbBackspace: kbBackspace, kbClear: kbClear, kbSetLayout: kbSetLayout, kbFocused: kbFocused, kbOnDpad: kbOnDpad
       };
     },
     template:
@@ -197,28 +238,24 @@
       '        </div>' +
       '        <p class="tv-hint-text">提示：文字输入需要电视上已把「小盒精灵」设为当前输入法，且光标停在输入框里。</p>' +
       '      </tv-card>' +
-      '      <tv-card title="屏幕键盘" icon="Grid">' +
+      '      <tv-card title="虚拟键盘" icon="Grid">' +
+      '        <div class="tv-kb-head">' +
+      '          <span class="tv-hint-text">用鼠标/手指点击按键，或用电视方向键「上/下/左/右」移动光标、「确定」输入（与电视端键盘一致）</span>' +
+      '          <label class="tv-kb-focus"><input type="checkbox" v-model="kbFocused"/> 方向键控制键盘光标</label>' +
+      '        </div>' +
       '        <div class="tv-kb-layouts">' +
-      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'zh\' }" @click="kbSetLayout(\'zh\')">中文常用</button>' +
-      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'pinyin\' }" @click="kbSetLayout(\'pinyin\')">拼音</button>' +
-      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'en\' }" @click="kbSetLayout(\'en\')">英文</button>' +
+      '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'en\' }" @click="kbSetLayout(\'en\')">字母</button>' +
       '          <button type="button" class="tv-kb-tab" :class="{ active: kbLayout === \'num\' }" @click="kbSetLayout(\'num\')">数字符号</button>' +
       '        </div>' +
-      '        <div v-if="kbLayout === \'zh\'" class="tv-kb-grid tv-kb-grid-zh">' +
-      '          <template v-for="(row, ri) in kbLayouts.zh" :key="\'zh\' + ri">' +
-      '            <button v-for="w in row" :key="w" type="button" class="tv-kb-key tv-kb-word" @click="kbType(w)">{{ w }}</button>' +
-      '          </template>' +
-      '        </div>' +
-      '        <div v-else class="tv-kb-grid">' +
-      '          <template v-for="(row, ri) in kbLayouts[kbLayout]" :key="\'row\' + ri">' +
-      '            <button v-for="ch in row" :key="ch" type="button" class="tv-kb-key" @click="kbKey(ch)">{{ kbShift ? ch.toUpperCase() : ch }}</button>' +
-      '          </template>' +
+      '        <div class="tv-kb-grid-wrap">' +
+      '          <div v-for="(row, ri) in kbRows()" :key="\'row\' + ri" class="tv-kb-row">' +
+      '            <button v-for="(ch, ci) in row" :key="ch + ci" type="button" class="tv-kb-key" :class="{ focused: kbCursor.row === ri && kbCursor.col === ci, wide: ch === \'SHIFT\' || ch === \'SEND\' || ch === \'空格\', send: ch === \'SEND\' }" @click="kbCursor.row = ri; kbCursor.col = ci; kbPress(ch)" @mouseenter="kbCursor.row = ri; kbCursor.col = ci">{{ kbCellText(ch) }}</button>' +
+      '          </div>' +
       '        </div>' +
       '        <div class="tv-kb-actions">' +
-      '          <button v-if="kbLayout === \'en\' || kbLayout === \'pinyin\'" type="button" class="tv-kb-key tv-kb-wide" @click="kbToggleShift">大写</button>' +
-      '          <button type="button" class="tv-kb-key tv-kb-wide" @click="kbBackspace">退格</button>' +
-      '          <button type="button" class="tv-kb-key tv-kb-wide" @click="kbClear">清空</button>' +
-      '          <button type="button" class="tv-kb-key tv-kb-wide tv-kb-send" @click="submitText">发送到电视</button>' +
+      '          <el-button size="large" @click="kbBackspace">退格</el-button>' +
+      '          <el-button size="large" @click="kbClear">清空</el-button>' +
+      '          <el-button size="large" type="primary" @click="submitText">发送到电视</el-button>' +
       '        </div>' +
       '      </tv-card>' +
       '    </div>' +

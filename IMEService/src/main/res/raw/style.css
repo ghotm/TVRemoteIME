@@ -431,27 +431,27 @@ img { max-width: 100%; }
 	.tv-file-item .tv-file-btns { flex: 1 1 100%; justify-content: flex-end; }
 }
 
-/* ---------- 输入遥控：屏幕虚拟键盘 ---------- */
+/* ---------- 输入遥控：虚拟键盘（电视端风格：横向按键行 + 方向键光标高亮） ---------- */
+.tv-kb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.tv-kb-focus { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--c-text-2, #42566a); cursor: pointer; }
 .tv-kb-layouts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .tv-kb-tab { min-height: 40px; padding: 6px 14px; border: 2px solid var(--c-border); border-radius: 999px; background: #fff; font-size: 15px; font-weight: 600; color: var(--c-text-2, #42566a); cursor: pointer; }
 .tv-kb-tab.active { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
-.tv-kb-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
-.tv-kb-grid-zh { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.tv-kb-key { min-height: 44px; padding: 6px 4px; border: 2px solid var(--c-border); border-radius: 10px; background: #F6FBFE; font-size: 16px; font-weight: 600; color: var(--c-text); cursor: pointer; touch-action: manipulation; }
-.tv-kb-key:hover { background: var(--c-primary-soft, #EAF3F9); }
-.tv-kb-key:active { background: var(--c-primary); color: #fff; }
-.tv-kb-word { font-size: 16px; }
-.tv-kb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.tv-kb-wide { flex: 1 1 80px; }
-.tv-kb-send { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
-@media (max-width: 640px) {
-	.tv-kb-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
-	.tv-kb-grid-zh { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-	.tv-kb-key { min-height: 42px; font-size: 15px; }
+.tv-kb-grid-wrap { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 14px; background: #EAF6FD; border: 2px solid #9ECDE8; }
+.tv-kb-row { display: flex; gap: 6px; justify-content: center; }
+.tv-kb-key {
+	min-width: 44px; min-height: 46px; padding: 4px 2px; flex: 1 1 0;
+	border: 2px solid #B8DCF2; border-radius: 10px; background: #FFFFFF;
+	font-size: 18px; font-weight: 700; color: var(--c-text); cursor: pointer; touch-action: manipulation;
 }
-
-/* ---------- 影视仓：搜索源选择 / 订阅源 / 无效源 ---------- */
-.tv-movie-src-picker { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
-.tv-movie-src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.tv-movie-src-label { font-size: 16px; font-weight: 700; color: var(--c-text); }
-.tv-source-kind { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: var(--c-primary-soft, #EAF3F9); color: var(--c-primary-dark, #0C4A6E); font-size: 13px; font-weight: 600; vertical-align: middle; }
+.tv-kb-key.wide { flex: 1.6 1 0; font-size: 16px; }
+.tv-kb-key.send { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+.tv-kb-key:hover { background: #D3ECFB; }
+.tv-kb-key.focused { background: var(--c-primary); border-color: var(--c-primary-dark, #075985); color: #fff; box-shadow: 0 0 0 4px #FDE68A; transform: translateY(-2px); }
+.tv-kb-key.focused.send { background: var(--c-ok, #15803D); border-color: var(--c-ok, #15803D); }
+.tv-kb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+@media (max-width: 640px) {
+	.tv-kb-row { gap: 4px; }
+	.tv-kb-key { min-width: 0; min-height: 44px; font-size: 16px; padding: 4px 0; }
+	.tv-kb-key.wide { font-size: 14px; }
+}
