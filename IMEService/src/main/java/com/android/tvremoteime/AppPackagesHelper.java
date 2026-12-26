@@ -29,7 +29,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 /**
  * Created by kingt on 2018/1/9.
  */
@@ -263,19 +263,11 @@ public class AppPackagesHelper {
      */
     private static String uninstallByAdbAndVerify(final String packageName, final Context context){
         try {
-            if(AdbHelper.getInstance() == null){
-                AdbHelper.createInstance();
-            }
-            AdbHelper.initService(context);
-            AdbHelper helper = AdbHelper.getInstance();
-            if(helper == null){
-                return "ADB 未初始化";
-            }
             // 命令注入防护：包名必须为合法格式，才允许拼入 shell 命令
             if(packageName == null || !packageName.matches("[A-Za-z0-9_.]+")){
                 return "包名不合法";
             }
-            String output = helper.execShell("pm uninstall --user 0 " + packageName, 8000);
+            String output = AdbUtil.execShell(context, "pm uninstall --user 0 " + packageName, 8000);
             if(output == null){
                 return "ADB 连接不可用（请在设备上开启网络调试后重试）";
             }

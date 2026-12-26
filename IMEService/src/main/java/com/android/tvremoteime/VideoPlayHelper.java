@@ -9,7 +9,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 
 import java.util.List;
 
@@ -219,20 +219,13 @@ public class VideoPlayHelper {
 
         // 2) 内置 ADB：强制停止系统播放器进程（只针对播放器包，不影响其他应用）
         try {
-            if (AdbHelper.getInstance() == null) {
-                AdbHelper.createInstance();
+            StringBuilder command = new StringBuilder();
+            for (String pkg : STOP_PLAYER_PACKAGES) {
+                command.append("am force-stop ").append(pkg).append("; ");
             }
-            if (AdbHelper.initService(context)) {
-                AdbHelper adbHelper = AdbHelper.getInstance();
-                if (adbHelper != null) {
-                    StringBuilder command = new StringBuilder("shell:");
-                    for (String pkg : STOP_PLAYER_PACKAGES) {
-                        command.append("am force-stop ").append(pkg).append("; ");
-                    }
-                    adbHelper.sendData(command.toString());
-                    if (Environment.needDebug) {
-                        Environment.debug(IMEService.TAG, "Sent stop play command: " + command);
-                    }
+            if (AdbUtil.sendShell(context, command.toString())) {
+                if (Environment.needDebug) {
+                    Environment.debug(IMEService.TAG, "Sent stop play command: " + command);
                 }
             }
         } catch (Exception e) {

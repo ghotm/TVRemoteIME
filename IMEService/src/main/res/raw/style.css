@@ -262,6 +262,10 @@ img { max-width: 100%; }
 .tv-file-open { flex: 1 1 auto; min-width: 0; min-height: 48px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; font-size: 17px; font-weight: 600; color: var(--c-text); text-align: left; word-break: break-all; cursor: pointer; }
 .tv-file-open:hover { background: #EAF3F9; }
 .tv-file-name { font-size: 17px; font-weight: 600; word-break: break-all; }
+.tv-file-row { cursor: pointer; }
+.tv-file-row:hover { background: #F0F8FE; }
+.tv-file-row:focus-visible { outline: none; box-shadow: 0 0 0 3px #FDE68A; }
+.tv-file-row .tv-file-btn-del { flex: 0 0 auto; }
 .tv-file-meta { font-size: 14px; color: var(--c-muted); }
 .tv-file-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .tv-file-actions { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 2px dashed #8DC4E4; border-radius: var(--r-md); background: #F5FBFF; }

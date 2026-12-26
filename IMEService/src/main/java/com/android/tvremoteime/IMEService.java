@@ -23,7 +23,7 @@ import android.view.ViewGroup;
 
 import com.android.tvremoteime.server.RemoteServer;
 import com.android.tvremoteime.server.RemoteServerFileManager;
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 
 import java.io.IOException;
 
@@ -198,11 +198,7 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 	}
 
 	private boolean isSendToAdbService(Object data){
-		if(AdbHelper.initService(getApplicationContext())){
-			AdbHelper.getInstance().sendData(data);
-			return true;
-		}
-		return false;
+		return AdbUtil.sendData(getApplicationContext(), data);
 	}
 
 	private void startRemoteServer(){
@@ -354,7 +350,7 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 			mServer.stop();
 		}
 		DLNAUtils.stopDLNAService();
-		AdbHelper.stopService();
+		AdbUtil.stop();
 		Environment.toastInHandler(this, getString(R.string.app_name)  + "服务已停止");
     	super.onDestroy();    	
     }

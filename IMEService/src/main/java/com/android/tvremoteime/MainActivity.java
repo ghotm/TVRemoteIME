@@ -25,7 +25,7 @@ import android.widget.TextView;
 import java.util.List;
 
 import com.android.tvremoteime.server.RemoteServer;
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 import com.android.tvremoteime.mouse.MouseAccessibilityService;
 import com.zxt.dlna.dmr.ZxtMediaRenderer;
 
@@ -112,7 +112,7 @@ public class MainActivity extends Activity implements View.OnClickListener {
             // 使用显式Intent启动服务 (Android 5.0+要求)
             startService(new Intent(this, IMEService.class));
             if(!Environment.isDefaultIME(this)) {
-                if (AdbHelper.getInstance() == null) AdbHelper.createInstance();
+                AdbUtil.ensureStarted(getApplicationContext());
             }
             Environment.toast(getApplicationContext(), "服务已手动启动，稍后可尝试访问控制端页面");
         } else if (id == R.id.btnSetDLNA) {
@@ -237,14 +237,6 @@ public class MainActivity extends Activity implements View.OnClickListener {
      */
     private boolean enableAccessibilityByAdb() {
         try {
-            if (AdbHelper.getInstance() == null) {
-                AdbHelper.createInstance();
-            }
-            AdbHelper.initService(getApplicationContext());
-            AdbHelper helper = AdbHelper.getInstance();
-            if (helper == null) {
-                return false;
-            }
             final String component = getPackageName() + "/" + MouseAccessibilityService.class.getName();
             // 保留已有无障碍服务列表，仅追加本应用；并确保无障碍总开关开启
             String cmd = "settings put secure accessibility_enabled 1; "
@@ -253,7 +245,7 @@ public class MainActivity extends Activity implements View.OnClickListener {
                     + "if [ -z \"$cur\" ] || [ \"$cur\" = \"null\" ]; then "
                     + "settings put secure enabled_accessibility_services \"" + component + "\"; "
                     + "else settings put secure enabled_accessibility_services \"$cur:" + component + "\"; fi;; esac";
-            helper.sendData("shell:" + cmd);
+            AdbUtil.sendShell(getApplicationContext(), cmd);
             Log.i("MainActivity", "已通过 ADB 发送启用无障碍服务命令");
             return true;
         } catch (Exception e) {

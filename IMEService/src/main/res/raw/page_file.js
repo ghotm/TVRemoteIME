@@ -56,6 +56,26 @@
       function isSelected(p) { return selected.value.indexOf(p) >= 0; }
       function clearSelected() { selected.value = []; }
 
+      function deleteOne(targetPath, targetName) {
+        var box = global.ElementPlus.ElMessageBox;
+        box.confirm('确定要删除「' + targetName + '」吗？', '删除文件', {
+          type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消'
+        }).then(function () {
+          return box.confirm('删除后无法恢复，再次确认删除？', '再次确认', {
+            type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消'
+          });
+        }).then(function () {
+          return api.post('/file/delete', { targetPath: path.value, paths: targetPath });
+        }).then(function (data) {
+          if (data === 'ok') {
+            api.toast.ok('删除成功');
+            load(path.value);
+          } else if (data !== null) {
+            api.toast.err('删除失败');
+          }
+        }).catch(function () {});
+      }
+
       function doAction(action) {
         if (!selected.value.length) return;
         var box = global.ElementPlus.ElMessageBox;
@@ -164,7 +184,7 @@
         load: load, loadDisk: loadDisk, enter: enter, goUp: goUp, toggle: toggle,
         isSelected: isSelected, clearSelected: clearSelected, doAction: doAction,
         installApks: installApks, play: play, downloadUrl: downloadUrl,
-        chooseUpload: chooseUpload, onUploadChange: onUploadChange, clearCache: clearCache
+        chooseUpload: chooseUpload, onUploadChange: onUploadChange, clearCache: clearCache, deleteOne: deleteOne
       };
     },
     template:
@@ -198,16 +218,17 @@
       '    <div v-if="loading" class="tv-loading">正在读取文件夹…</div>' +
       '    <tv-empty v-else-if="!dirs.length && !files.length" icon="Folder" text="这个文件夹是空的" hint="可以上传文件到这里"/>' +
       '    <div v-else class="tv-file-list">' +
-      '      <div v-for="d in dirs" :key="\'d\' + d.path" class="tv-file-item" :class="{ selected: isSelected(d.path) }">' +
-      '        <button class="tv-check" :class="{ on: isSelected(d.path) }" :aria-label="\'选择文件夹 \' + d.name" @click="toggle(d.path)">' +
+      '      <div v-for="d in dirs" :key="\'d\' + d.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(d.path) }" role="button" tabindex="0" @click="enter(d)" @keyup.enter="enter(d)">' +
+      '        <button class="tv-check" :class="{ on: isSelected(d.path) }" :aria-label="\'选择文件夹 \' + d.name" @click.stop="toggle(d.path)">' +
       '          <tv-icon v-if="isSelected(d.path)" name="Check" :size="18"/>' +
       '        </button>' +
       '        <tv-icon name="Folder" :size="26"/>' +
-      '        <button class="tv-file-open" @click="enter(d)">{{ d.name }}</button>' +
+      '        <span class="tv-file-open">{{ d.name }}</span>' +
       '        <tv-pill tone="neutral">文件夹</tv-pill>' +
+      '        <tv-action-btn label="删除" icon="Delete" type="danger" plain size="small" @click.stop="deleteOne(d.path, d.name)"/>' +
       '      </div>' +
-      '      <div v-for="f in files" :key="\'f\' + f.path" class="tv-file-item" :class="{ selected: isSelected(f.path) }">' +
-      '        <button class="tv-check" :class="{ on: isSelected(f.path) }" :aria-label="\'选择文件 \' + f.name" @click="toggle(f.path)">' +
+      '      <div v-for="f in files" :key="\'f\' + f.path" class="tv-file-item tv-file-row" :class="{ selected: isSelected(f.path) }" role="button" tabindex="0" @click="toggle(f.path)" @keyup.enter="toggle(f.path)">' +
+      '        <button class="tv-check" :class="{ on: isSelected(f.path) }" :aria-label="\'选择文件 \' + f.name" @click.stop="toggle(f.path)">' +
       '          <tv-icon v-if="isSelected(f.path)" name="Check" :size="18"/>' +
       '        </button>' +
       '        <tv-icon :name="f.isMedia ? \'VideoCamera\' : \'Document\'" :size="26"/>' +
@@ -216,8 +237,9 @@
       '          <div class="tv-file-meta">{{ $formatSize(f.size) }}</div>' +
       '        </div>' +
       '        <div class="tv-file-btns">' +
-      '          <tv-action-btn v-if="f.isMedia" label="播放" icon="VideoPlay" @click="play(f)"/>' +
-      '          <a class="tv-link-btn" :href="downloadUrl(f)" target="_blank" rel="noopener">下载</a>' +
+      '          <tv-action-btn v-if="f.isMedia" label="播放" icon="VideoPlay" @click.stop="play(f)"/>' +
+      '          <a class="tv-link-btn" :href="downloadUrl(f)" target="_blank" rel="noopener" @click.stop>下载</a>' +
+      '          <tv-action-btn label="删除" icon="Delete" type="danger" plain size="small" @click.stop="deleteOne(f.path, f.name)"/>' +
       '        </div>' +
       '      </div>' +
       '    </div>' +

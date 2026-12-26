@@ -294,7 +294,7 @@
         playUrlNow: playUrlNow, stopPlay: stopPlay, speedChanged: speedChanged, toggleUseSystem: toggleUseSystem,
         loadTV: loadTV, playTV: playTV, startEdit: startEdit, cancelEdit: cancelEdit, saveTV: saveTV,
         liveOpen: liveOpen, liveBusy: liveBusy, liveStatus: liveStatus, liveList: liveList, liveRefreshing: liveRefreshing,
-        liveBackups: liveBackups, liveBackupsOpen: liveBackupsOpen, addName: addName, addUrl: addUrl, addBusy: addBusy,
+        liveBackups: liveBackups, liveBackupsOpen: liveBackupsOpen, liveChecked: liveChecked, addName: addName, addUrl: addUrl, addBusy: addBusy,
         applyBusyKey: applyBusyKey, mergeBusy: mergeBusy, restoreBusyFile: restoreBusyFile,
         openLive: openLive, loadLive: loadLive, toggleLiveCheck: toggleLiveCheck, isLiveChecked: isLiveChecked,
         sourceState: sourceState, applyLive: applyLive, mergeLive: mergeLive, addLive: addLive, removeLive: removeLive,

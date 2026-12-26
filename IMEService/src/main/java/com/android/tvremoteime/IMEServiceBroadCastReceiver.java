@@ -5,7 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 
 /**
  * Created by kingt on 2018/3/5.
@@ -26,7 +26,7 @@ public class IMEServiceBroadCastReceiver extends BroadcastReceiver {
                // 使用显式Intent启动服务 (Android 5.0+要求)
                Intent serviceIntent = new Intent(context, IMEService.class);
                context.startService(serviceIntent);
-               if(AdbHelper.getInstance() == null) AdbHelper.createInstance();
+               AdbUtil.ensureStarted(context.getApplicationContext());
            }
        }
     }

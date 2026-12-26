@@ -12,7 +12,7 @@ import android.util.Log;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 
-import com.android.tvremoteime.adb.AdbHelper;
+import com.android.tvremoteime.adb.AdbUtil;
 
 import java.io.InputStream;
 
@@ -307,20 +307,6 @@ public class MouseAccessibilityService extends AccessibilityService {
         }, null);
     }
 
-    /**
-     * 获取已就绪的 ADB 客户端（按需初始化，不主动连接）。
-     * 注意：不在 onServiceConnected 预热连接，仅在真正需要 shell 回退时使用。
-     */
-    private AdbHelper ensureAdbHelper() {
-        if (AdbHelper.getInstance() == null) {
-            AdbHelper.createInstance();
-        }
-        try {
-            AdbHelper.initService(getApplicationContext());
-        } catch (Exception ignored) { }
-        return AdbHelper.getInstance();
-    }
-
     private int getScreenWidth() {
         synchronized (mouseLock) {
             return screenWidth;
@@ -399,15 +385,8 @@ public class MouseAccessibilityService extends AccessibilityService {
      * 通过shell命令执行点击（回退方案）
      */
     private boolean performClickViaShell(int x, int y) {
-        // 尝试使用AdbHelper
-        AdbHelper adbHelper = ensureAdbHelper();
-        Log.w(TAG, "performClickViaShell: AdbHelper instance: " + (adbHelper != null ? "exists" : "null"));
-        if (adbHelper != null) {
-            Log.w(TAG, "performClickViaShell: AdbHelper isRunning: " + adbHelper.isRunning());
-        }
-        if (adbHelper != null && adbHelper.isRunning()) {
-            String command = String.format("shell:input tap %d %d", x, y);
-            adbHelper.sendData(command);
+        // 统一通过 AdbUtil 发送（ADB 可用时优先走 ADB 通道）
+        if (AdbUtil.sendShell(getApplicationContext(), String.format("input tap %d %d", x, y))) {
             Log.w(TAG, "ADB click executed at " + x + "," + y);
             return true;
         }
@@ -466,11 +445,7 @@ public class MouseAccessibilityService extends AccessibilityService {
      * 通过shell命令执行长按（回退方案）
      */
     private boolean performLongClickViaShell(int x, int y, int duration) {
-        // 尝试使用AdbHelper
-        AdbHelper adbHelper = ensureAdbHelper();
-        if (adbHelper != null && adbHelper.isRunning()) {
-            String command = String.format("shell:input swipe %d %d %d %d %d", x, y, x, y, duration);
-            adbHelper.sendData(command);
+        if (AdbUtil.sendShell(getApplicationContext(), String.format("input swipe %d %d %d %d %d", x, y, x, y, duration))) {
             Log.d(TAG, "ADB long click executed at " + x + "," + y + " duration=" + duration);
             return true;
         }
@@ -624,11 +599,7 @@ public class MouseAccessibilityService extends AccessibilityService {
      * 通过shell命令执行滑动（回退方案）
      */
     private boolean performSwipeViaShell(int startX, int startY, int endX, int endY) {
-        // 尝试使用AdbHelper
-        AdbHelper adbHelper = ensureAdbHelper();
-        if (adbHelper != null && adbHelper.isRunning()) {
-            String command = String.format("shell:input swipe %d %d %d %d 200", startX, startY, endX, endY);
-            adbHelper.sendData(command);
+        if (AdbUtil.sendShell(getApplicationContext(), String.format("input swipe %d %d %d %d 200", startX, startY, endX, endY))) {
             Log.d(TAG, "ADB swipe executed from " + startX + "," + startY + " to " + endX + "," + endY);
             return true;
         }

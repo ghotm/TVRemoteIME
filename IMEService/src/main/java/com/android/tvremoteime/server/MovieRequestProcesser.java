@@ -666,7 +666,9 @@ public class MovieRequestProcesser implements RequestProcesser {
                 item.put("actor", v.optString("vod_actor", ""));
                 item.put("director", v.optString("vod_director", ""));
                 item.put("blurb", v.optString("vod_blurb", ""));
-                if (!TextUtils.isEmpty(item.optString("name"))) {
+                // 相关性过滤：部分苹果CMS源会忽略 wd 直接返回整库（如建安源），
+                // 这里只保留片名/副标题/演员/导演/简介与关键词相关的结果。
+                if (!TextUtils.isEmpty(item.optString("name")) && isRelevant(item, wd)) {
                     out.put(item);
                 }
             }
@@ -677,6 +679,36 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
             return null;
         }
+    }
+
+    /**
+     * 搜索结果相关性判断：关键词（或按空白拆分的任一词）出现在片名/副标题/演员/导演/简介中。
+     * 关键词无论是否含空白都整体匹配一次，再按空白分词分别匹配。
+     */
+    private static boolean isRelevant(JSONObject item, String keyword){
+        if (TextUtils.isEmpty(keyword)) return true;
+        String kw = keyword.trim().toLowerCase();
+        if (kw.isEmpty()) return true;
+        String[] fields = new String[]{
+                item.optString("name", ""),
+                item.optString("sub", ""),
+                item.optString("actor", ""),
+                item.optString("director", ""),
+                item.optString("blurb", "")
+        };
+        for (String f : fields) {
+            if (!TextUtils.isEmpty(f) && f.toLowerCase().contains(kw)) return true;
+        }
+        String[] parts = kw.split("\\s+");
+        if (parts.length > 1) {
+            for (String part : parts) {
+                if (part.isEmpty()) continue;
+                for (String f : fields) {
+                    if (!TextUtils.isEmpty(f) && f.toLowerCase().contains(part)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private NanoHTTPD.Response doDetail(String sourceKey, String id) {
