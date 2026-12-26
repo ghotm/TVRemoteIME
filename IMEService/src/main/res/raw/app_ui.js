@@ -103,10 +103,10 @@
   var TvActionBtn = Vue.defineComponent({
     name: 'TvActionBtn',
     components: { TvIcon: TvIcon },
-    props: { label: String, icon: String, type: { type: String, default: 'default' }, size: { type: String, default: 'large' }, disabled: Boolean, loading: Boolean, block: Boolean },
+    props: { label: String, icon: String, type: { type: String, default: 'default' }, size: { type: String, default: 'large' }, disabled: Boolean, loading: Boolean, block: Boolean, plain: Boolean },
     emits: ['click'],
     template:
-      '<el-button :type="type === \'default\' ? \'\' : type" :size="size" :disabled="disabled" :loading="loading"' +
+      '<el-button :type="type === \'default\' ? \'\' : type" :size="size" :disabled="disabled" :loading="loading" :plain="plain"' +
       '  :class="\'tv-action-btn\' + (block ? \' tv-block\' : \'\')" @click="$emit(\'click\')">' +
       '  <tv-icon v-if="icon" :name="icon" :size="20"/><span class="tv-action-label">{{ label }}</span>' +
       '</el-button>'

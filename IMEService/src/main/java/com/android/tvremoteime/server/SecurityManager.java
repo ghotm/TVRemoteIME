@@ -35,11 +35,12 @@ public class SecurityManager {
             return null;
         }
 
-        // Decode URL encoding
+        // Decode URL encoding（NanoHTTPD 已对路径解码一次；文件名本身含 % 时二次 decode 会抛异常或误解码，
+        // 仅当解码成功时才采用解码结果，失败则保留原串继续走后续安全检查）
         try {
             requestedPath = java.net.URLDecoder.decode(requestedPath, "UTF-8");
         } catch (Exception e) {
-            return null;
+            // 保留原串：非法百分号序列按字面文件名处理
         }
 
         // Remove null bytes

@@ -34,6 +34,8 @@
       var detail = ref(null);
       var detailLoading = ref(false);
       var playingEp = ref('');
+      var playingEpLine = ref(-1);
+      var playingEpIndex = ref(-1);
       var systemBusy = ref(false);
 
       // 源管理
@@ -109,6 +111,8 @@
         eps.forEach(function (e) { urls.push(e.url || ''); names.push(e.name || ''); });
         var title = (detail.value.name || '') + ' ' + (ep.name || '');
         playingEp.value = li + '-' + ei;
+        playingEpLine.value = li;
+        playingEpIndex.value = ei;
         var payload = {
           playUrl: ep.url,
           forceVod: 'true',
@@ -126,7 +130,11 @@
       function playSystem() {
         if (!detail.value) return;
         var lines = detail.value.lines || [];
-        var first = (lines[0] && lines[0].eps && lines[0].eps[0]) || null;
+        var li = playingEpLine.value;
+        var line = (li >= 0 && lines[li]) ? lines[li] : lines[0];
+        var eps = (line && line.eps) || [];
+        var ei = (li >= 0 && playingEpIndex.value >= 0 && eps[playingEpIndex.value]) ? playingEpIndex.value : 0;
+        var first = eps[ei] || null;
         if (!first) { api.toast.warn('没有可播放的地址'); return; }
         systemBusy.value = true;
         api.post('/play', { playUrl: first.url, forceVod: 'true', useSystem: 'true', title: (detail.value.name || '') + ' ' + (first.name || '') }).then(function (d) {
@@ -157,8 +165,14 @@
 
       function loadSubscriptions() {
         api.get('/movie/subscriptions').then(function (data) {
-          subsLoaded.value = true;
-          subs.value = (data && data.code === 0 && data.list) ? data.list : [];
+          if (data && data.code === 0 && data.list) {
+            subsLoaded.value = true;
+            subs.value = data.list;
+          } else if (data) {
+            subsLoaded.value = true;
+            subs.value = [];
+          }
+          // 请求失败(data===null)时保持 subsLoaded=false，下次进入源管理会重试
         });
       }
       function addSubscription() {
@@ -252,7 +266,12 @@
         if (updating.value) return;
         updating.value = true;
         sourcesStatus.value = '已开始检查更新，正在后台处理，请稍候…';
-        api.post('/movie/updateSources', null, { timeout: 60000 }).then(function () {
+        api.post('/movie/updateSources', null, { timeout: 60000 }).then(function (d) {
+          if (!d) {
+            updating.value = false;
+            sourcesStatus.value = '启动更新失败';
+            return;
+          }
           updateTimers.push(setTimeout(function () { loadSources(); }, 3000));
           updateTimers.push(setTimeout(function () {
             loadSources();

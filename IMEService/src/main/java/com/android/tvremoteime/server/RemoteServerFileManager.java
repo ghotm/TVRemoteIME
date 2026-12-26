@@ -196,17 +196,14 @@ public class RemoteServerFileManager implements NanoHTTPD.TempFileManager {
     }
     private static void copyFileImpl(File sourceFile, File targetFile){
         if(targetFile.exists()) return;
-        try {
-            FileInputStream ins = new FileInputStream(sourceFile);
-            FileOutputStream out = new FileOutputStream(targetFile);
-            byte[] b = new byte[1024];
-            int n = 0;
+        try (FileInputStream ins = new FileInputStream(sourceFile);
+             FileOutputStream out = new FileOutputStream(targetFile)) {
+            byte[] b = new byte[8192];
+            int n;
             while ((n = ins.read(b)) != -1) {
                 out.write(b, 0, n);
             }
-            ins.close();
-            out.close();
-        }catch (Exception ignored) {
+        } catch (Exception ignored) {
         }
     }
 }

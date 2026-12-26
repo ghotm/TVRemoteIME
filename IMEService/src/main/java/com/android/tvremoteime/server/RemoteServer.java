@@ -123,9 +123,16 @@ public class RemoteServer extends NanoHTTPD
         } catch (Exception e) {
             Log.e(IMEService.TAG, "遍历网卡获取本地IP出错", e);
         }
-        // 2. 回退原逻辑：wifi 管理器
-        WifiManager wifiManager = (WifiManager)context.getSystemService(Context.WIFI_SERVICE);
-        int ipAddress = wifiManager.getConnectionInfo().getIpAddress();
+        // 2. 回退原逻辑：wifi 管理器（部分设备/无 wifi 服务时 getSystemService 可能返回 null）
+        WifiManager wifiManager = context != null ? (WifiManager)context.getSystemService(Context.WIFI_SERVICE) : null;
+        int ipAddress = 0;
+        try {
+            if (wifiManager != null && wifiManager.getConnectionInfo() != null) {
+                ipAddress = wifiManager.getConnectionInfo().getIpAddress();
+            }
+        } catch (Exception e) {
+            Log.e(IMEService.TAG, "获取 wifi IP 出错", e);
+        }
         if(ipAddress == 0){
             try {
                 Enumeration<NetworkInterface> enumerationNi = NetworkInterface.getNetworkInterfaces();

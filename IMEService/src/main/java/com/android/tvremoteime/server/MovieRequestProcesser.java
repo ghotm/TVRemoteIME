@@ -914,8 +914,14 @@ public class MovieRequestProcesser implements RequestProcesser {
             sources = filtered;
         }
         if (sources.isEmpty()) {
+            // 与正常搜索响应保持同一契约（code:0 + list），前端按 code!==0 判定失败，避免误报"搜索失败"
             try {
-                return jsonResponse(message("ok", "暂无可用的源"));
+                JSONObject empty = new JSONObject();
+                empty.put("code", 0);
+                empty.put("total", 0);
+                empty.put("list", new JSONArray());
+                empty.put("msg", "暂无可用的源");
+                return jsonResponse(empty);
             } catch (JSONException e) {
                 return error("json_error");
             }

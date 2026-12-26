@@ -76,20 +76,11 @@
 
       function renameOrMove(p, oldName) {
         var box = global.ElementPlus.ElMessageBox;
-        var isMove = moveSrc.value && moveSrc.value.length;
-        box.prompt(isMove ? ('移动 ' + moveSrc.value.length + ' 项到此目录（回车确认）') : '新名称', isMove ? '移动到当前目录' : '重命名 / 移动', {
-          type: 'info', confirmButtonText: isMove ? '移动' : '确定', cancelButtonText: '取消',
-          inputValue: isMove ? path.value : oldName,
+        box.prompt('新名称', '重命名', {
+          type: 'info', confirmButtonText: '确定', cancelButtonText: '取消',
+          inputValue: oldName,
           inputPattern: /^[^/\\]{1,255}$/, inputErrorMessage: '名称不能包含 / 或 \\，长度 1-255'
         }).then(function (r) {
-          if (isMove) {
-            // 剪切暂存：把所有暂存项移动到输入的目录
-            var targets = moveSrc.value.slice();
-            moveSrc.value = null;
-            return api.post('/file/cut', { targetPath: r.value, paths: targets.join('|') }).then(function (d) {
-              if (d === 'ok') { api.toast.ok('移动完成'); load(path.value); }
-            });
-          }
           return api.post('/file/rename', { path: p, name: path.value + '|' + r.value }).then(function (data) {
             if (data && data.success) { api.toast.ok('已重命名'); load(path.value); }
             else if (data) { api.toast.err(data.error || '操作失败'); }
@@ -109,6 +100,7 @@
         moveSrc.value = null;
         api.post('/file/cut', { targetPath: path.value, paths: targets.join('|') }).then(function (d) {
           if (d === 'ok') { api.toast.ok('移动完成'); load(path.value); }
+          else if (d !== null) { api.toast.err('移动失败'); }
         });
       }
 
@@ -179,8 +171,8 @@
       }
 
       function play(f) {
-        api.post(api.urls.play, { playUrl: f.fullPath, useSystem: store.useSystem }).then(function () {
-          api.toast.ok('已发送播放指令');
+        api.post(api.urls.play, { playUrl: f.fullPath, useSystem: store.useSystem }).then(function (d) {
+          if (d !== null) api.toast.ok('已发送播放指令');
         });
       }
 
@@ -258,7 +250,7 @@
       '      <tv-action-btn v-else label="返回上一级" icon="ArrowUp" disabled/>' +
       '      <tv-action-btn label="新建文件夹" icon="FolderAdd" type="primary" plain @click="createFolder"/>' +
       '      <tv-action-btn label="上传文件" icon="Upload" type="primary" plain @click="chooseUpload"/>' +
-      '      <tv-action-btn v-if="moveSrc && moveSrc.length" label="粘贴（移动 {{ moveSrc.length }} 项）" icon="FolderChecked" type="success" @click="pasteMove"/>' +
+      '      <tv-action-btn v-if="moveSrc && moveSrc.length" :label="\'粘贴（移动 \' + moveSrc.length + \' 项）\'" icon="FolderChecked" type="success" @click="pasteMove"/>' +
       '      <tv-action-btn v-else label="移动所选" icon="Rank" :disabled="!selected.length" @click="startMove"/>' +
       '      <tv-action-btn label="刷新" icon="Refresh" @click="refresh"/>' +
       '      <input ref="fileInput" type="file" class="tv-hidden-input" @change="onUploadChange">' +

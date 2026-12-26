@@ -78,7 +78,18 @@ public class TVRequestProcesser implements RequestProcesser {
             synchronized (RemoteServerFileManager.tvFileLock) {
                 try {
                     InputStream inputStream = tvFile.exists() ? new FileInputStream(tvFile) : context.getResources().openRawResource(R.raw.tv);
-                    return RemoteServer.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/plain; charset=utf-8", inputStream, (long) inputStream.available());
+                    // 用真实字节长度作为 Content-Length（InputStream.available() 对资源流/大文件可能不准导致响应截断）
+                    long len = tvFile.exists() ? tvFile.length() : -1;
+                    if (len < 0) {
+                        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                        byte[] chunk = new byte[8192];
+                        int n;
+                        while ((n = inputStream.read(chunk)) != -1) buffer.write(chunk, 0, n);
+                        try { inputStream.close(); } catch (IOException ignored) { }
+                        byte[] data = buffer.toByteArray();
+                        return RemoteServer.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/plain; charset=utf-8", new java.io.ByteArrayInputStream(data), (long) data.length);
+                    }
+                    return RemoteServer.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/plain; charset=utf-8", inputStream, len);
                 } catch (IOException ioex) {
                     return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.INTERNAL_ERROR, "SERVER INTERNAL ERROR: IOException: " + ioex.getMessage());
                 }

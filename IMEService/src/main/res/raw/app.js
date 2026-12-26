@@ -166,8 +166,8 @@
         var t = (text.value || '').trim();
         if (!t) return;
         sending.value = true;
-        api.post('/text', { text: t }, { silent: true }).then(function () {
-          text.value = '';
+        api.post('/text', { text: t }, { silent: true }).then(function (d) {
+          if (d !== null) text.value = '';
           sending.value = false;
         });
       }
@@ -327,6 +327,10 @@
         }
         state.tracking = false; state.fingers = 0; state.maxFingers = 0;
       }
+      function cancel(e) {
+        if (e) e.preventDefault();
+        state.tracking = false; state.fingers = 0; state.maxFingers = 0;
+      }
       function click(button) { api.post('/mouse/click', { button: button }, { silent: true }); }
       function longClick() { api.post('/mouse/longclick', { duration: longPressDuration.value }, { silent: true }); }
       function swipe(dir) { api.post(dir === 'up' ? '/mouse/swipeup' : '/mouse/swipedown', { distance: swipeDistance.value }, { silent: true }); }
@@ -355,12 +359,11 @@
           el.addEventListener('touchstart', start, { passive: false });
           el.addEventListener('touchmove', move, { passive: false });
           el.addEventListener('touchend', end, { passive: false });
-          el.addEventListener('touchcancel', end, { passive: false });
+          el.addEventListener('touchcancel', cancel, { passive: false });
           el.addEventListener('mousedown', start);
           el.addEventListener('mousemove', move);
           el.addEventListener('mouseup', end);
-          el.addEventListener('mouseleave', end);
-          el.addEventListener('contextmenu', ctxHandler);
+                    el.addEventListener('contextmenu', ctxHandler);
         }
       });
       onUnmounted(function () {
@@ -370,12 +373,11 @@
           el.removeEventListener('touchstart', start);
           el.removeEventListener('touchmove', move);
           el.removeEventListener('touchend', end);
-          el.removeEventListener('touchcancel', end);
+          el.removeEventListener('touchcancel', cancel);
           el.removeEventListener('mousedown', start);
           el.removeEventListener('mousemove', move);
           el.removeEventListener('mouseup', end);
-          el.removeEventListener('mouseleave', end);
-          el.removeEventListener('contextmenu', ctxHandler);
+                    el.removeEventListener('contextmenu', ctxHandler);
         }
       });
 

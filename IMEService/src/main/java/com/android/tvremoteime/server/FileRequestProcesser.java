@@ -76,10 +76,12 @@ public class FileRequestProcesser  implements RequestProcesser {
                     }
                     return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "ok");
                 case "/file/cut":
-                    if (!TextUtils.isEmpty(paths)) {
-                        batchCutFile(params.get("targetPath"),paths);
+                    if (TextUtils.isEmpty(paths)) {
+                        return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "fail");
                     }
-                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "ok");
+                    // 返回真实结果：目标目录不存在 / 源路径非法 / rename 失败时返回 fail，而不是恒 200 ok
+                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK,
+                            batchCutFile(params.get("targetPath"), paths) ? "ok" : "fail");
                 case "/file/delete":
                     if (!TextUtils.isEmpty(paths)) {
                         batchDeleteFile(paths);
@@ -139,7 +141,7 @@ public class FileRequestProcesser  implements RequestProcesser {
             }
 
             JSONObject data = new JSONObject();
-            if(!TextUtils.isEmpty(dirName) && dirName != "/") {
+            if(!TextUtils.isEmpty(dirName) && !"/".equals(dirName)) {
                 File parent = path.getParentFile();
                 String parentPath = parent == null ? "/" : parent.getPath();
                 String parentRelative = parentPath.startsWith(root) ? parentPath.substring(root.length()) : "/";
@@ -314,22 +316,29 @@ public class FileRequestProcesser  implements RequestProcesser {
         }
         scanDirToMediaStore(targetPathFile);
     }
-    private void batchCutFile(String targetPath, String paths){
+    private boolean batchCutFile(String targetPath, String paths){
         // Validate target path
         File targetPathFile = securityManager.getSafeFile(targetPath);
-        if(targetPathFile == null || !targetPathFile.exists()) return;
+        if(targetPathFile == null || !targetPathFile.exists()) return false;
 
+        boolean anySuccess = false;
         String[] pathData = paths.split("\\|");
         for(String p : pathData){
             if(!TextUtils.isEmpty(p)) {
                 // Validate source path
                 File source = securityManager.getSafeFile(p);
-                if (source != null) {
+                if (source != null && source.exists()) {
                     RemoteServerFileManager.cutFile(source, targetPathFile);
+                    // cutFile 内部只做 renameTo 且吞掉失败；以源文件是否已被移走判定结果
+                    File moved = new File(targetPathFile, source.getName());
+                    if (!source.exists() && moved.exists()) {
+                        anySuccess = true;
+                    }
                 }
             }
         }
         scanDirToMediaStore(targetPathFile);
+        return anySuccess;
     }
 
     /**

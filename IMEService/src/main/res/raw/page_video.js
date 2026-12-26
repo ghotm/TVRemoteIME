@@ -54,6 +54,7 @@
       var tvGroups = ref([]);
       var tvRaw = ref('');
       var tvLoading = ref(false);
+      var tvLoadFailed = ref(false);
       var tvEditing = ref(false);
       var tvDraft = ref('');
       var tvSaving = ref(false);
@@ -115,9 +116,16 @@
       }
       function loadTV() {
         tvLoading.value = true;
+        tvLoadFailed.value = false;
         api.get('/tv.txt', null, { raw: true, silent: true }).then(function (text) {
           tvLoading.value = false;
-          if (text === null) return;
+          if (text === null) {
+            // 失败时不显示“没有电视频道”误导，改为明确提示并可重试
+            tvLoadFailed.value = true;
+            tvRaw.value = '';
+            tvGroups.value = [];
+            return;
+          }
           tvRaw.value = String(text);
           tvGroups.value = parseTVData(tvRaw.value);
         });
@@ -289,7 +297,7 @@
 
       return {
         store: store, playUrl: playUrl, speedInterval: speedInterval,
-        tvGroups: tvGroups, tvLoading: tvLoading, tvEditing: tvEditing, tvDraft: tvDraft, tvSaving: tvSaving,
+        tvGroups: tvGroups, tvLoading: tvLoading, tvLoadFailed: tvLoadFailed, tvEditing: tvEditing, tvDraft: tvDraft, tvSaving: tvSaving,
         tvFilter: tvFilter, tvTotal: tvTotal, filteredGroups: filteredGroups,
         playUrlNow: playUrlNow, stopPlay: stopPlay, speedChanged: speedChanged, toggleUseSystem: toggleUseSystem,
         loadTV: loadTV, playTV: playTV, startEdit: startEdit, cancelEdit: cancelEdit, saveTV: saveTV,
@@ -345,6 +353,7 @@
       '        <span class="tv-hint-text">共 {{ tvTotal }} 个源</span>' +
       '      </div>' +
       '      <div v-if="tvLoading" class="tv-loading">正在加载频道…</div>' +
+      '      <tv-empty v-else-if="!filteredGroups.length && tvLoadFailed" icon="WarningFilled" text="直播列表加载失败" hint="请检查电视连接后重试"><el-button size="large" @click="loadTV">重新加载</el-button></tv-empty>' +
       '      <tv-empty v-else-if="!filteredGroups.length" icon="VideoCamera" text="没有电视频道" hint="可点「编辑直播源」手动填写，或点「直播源管理」从网络获取"/>' +
       '      <div v-else class="tv-channels">' +
       '        <div v-for="g in filteredGroups" :key="g.name" class="tv-channel">' +
