@@ -12,9 +12,10 @@ import com.cgutman.adblib.AdbCrypto;
 import com.cgutman.adblib.AdbStream;
 import com.cgutman.adblib.Base64;
 
+import java.io.File;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 
 /**
@@ -23,7 +24,9 @@ import java.util.ArrayDeque;
 
 public class AdbHelper {
     private static String TAG = "AdbHelper";
-    private AdbConnection connection = null;
+    private volatile AdbConnection connection = null;
+    /** 串行化 connection 的建立与流操作，避免 execShell 与 sendDataThread 并发竞争 */
+    private final Object connLock = new Object();
     private String host;
     private int port;
 
@@ -50,13 +53,15 @@ public class AdbHelper {
     public void stop() {
         this.running = false;
         this.context = null;
-        if(this.connection != null){
-            try {
-                this.connection.close();
-            } catch (IOException e) {
-                e.printStackTrace();
+        synchronized (connLock) {
+            if(this.connection != null){
+                try {
+                    this.connection.close();
+                } catch (IOException e) {
+                    e.printStackTrace();
+                }
+                this.connection = null;
             }
-            this.connection = null;
         }
         synchronized (sendDataDeque) {
             sendDataDeque.notifyAll();
@@ -107,16 +112,18 @@ public class AdbHelper {
                             continue;
                         }
                         try {
-                            if(connection != null || try2Connect()){
-                                AdbStream stream = connection.open(msg);
-                                if(Environment.needDebug){
-                                    Environment.debug(TAG, "已成功发送adb命令：" + msg);
-                                    //Environment.toastInHandler(adbHelper.context, "TVRemoteIME成功向adb服务发送命令。"  + msg);
-                                }
-                            }else {
-                                if(Environment.needDebug){
-                                    Environment.debug(TAG, "未发送adb命令：" + msg);
-                                    //Environment.toastInHandler(adbHelper.context, "TVRemoteIME向adb服务发送命令时失败。");
+                            synchronized (connLock) {
+                                if(connection != null || try2Connect()){
+                                    AdbStream stream = connection.open(msg);
+                                    if(Environment.needDebug){
+                                        Environment.debug(TAG, "已成功发送adb命令：" + msg);
+                                        //Environment.toastInHandler(adbHelper.context, "TVRemoteIME成功向adb服务发送命令。"  + msg);
+                                    }
+                                }else {
+                                    if(Environment.needDebug){
+                                        Environment.debug(TAG, "未发送adb命令：" + msg);
+                                        //Environment.toastInHandler(adbHelper.context, "TVRemoteIME向adb服务发送命令时失败。");
+                                    }
                                 }
                             }
                             //stream.close();
@@ -133,49 +140,107 @@ public class AdbHelper {
         }
     }
 
+    /** ADB 密钥文件所在子目录（context.getFilesDir()/adb） */
+    private static final String ADB_KEY_DIR = "adb";
+    private static final String ADB_KEY_PRIV = "adb_priv.pem";
+    private static final String ADB_KEY_PUB = "adb_pub.pem";
+
+    /**
+     * 优先从本地加载已持久化的 ADB RSA 密钥对（避免每次连接生成新密钥导致 adbd 反复弹授权）；
+     * 文件不存在或加载失败时才生成新密钥对，并仅在成功生成后保存一次。
+     */
+    private AdbCrypto loadOrCreateCrypto() {
+        AdbBase64 base64 = new AdbBase64() {
+            @Override
+            public String encodeToString(byte[] data) {
+                return Base64.encodeToString(data, 16);
+            }
+        };
+        File keyDir = new File(context.getFilesDir(), ADB_KEY_DIR);
+        File privKey = new File(keyDir, ADB_KEY_PRIV);
+        File pubKey = new File(keyDir, ADB_KEY_PUB);
+
+        // 1. 尝试加载已有密钥（loadAdbKeyPair 抛 IOException/NoSuchAlgorithmException/InvalidKeySpecException）
+        try {
+            if (privKey.exists() && pubKey.exists()) {
+                return AdbCrypto.loadAdbKeyPair(base64, privKey, pubKey);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "加载已保存的ADB密钥失败，将重新生成。", e);
+        }
+
+        // 2. 生成新密钥对并保存（仅保存一次，不在每次连接时重复保存）
+        try {
+            AdbCrypto crypto = AdbCrypto.generateAdbKeyPair(base64);
+            if (keyDir.exists() || keyDir.mkdirs()) {
+                crypto.saveAdbKeyPair(privKey, pubKey);
+                Log.i(TAG, "已生成并保存新的ADB密钥对。");
+            } else {
+                Log.w(TAG, "无法创建ADB密钥目录，本次生成的密钥不会被持久化。");
+            }
+            return crypto;
+        } catch (Exception e) {
+            Log.e(TAG, "生成ADB密钥对失败。", e);
+            return null;
+        }
+    }
+
     private boolean try2Connect()
     {
-        try {
-            Socket socket = new Socket(this.host, this.port);
-            socket.setSoTimeout(1000 * 10);
-            AdbCrypto crypto = null;
+        synchronized (connLock) {
             try {
-                crypto = AdbCrypto.generateAdbKeyPair(new AdbBase64() {
-                    @Override
-                    public String encodeToString(byte[] data) {
-                        return Base64.encodeToString(data, 16);
-                    }
-                });
-            } catch (NoSuchAlgorithmException e) {
-                e.printStackTrace();
-            }
+                Socket socket = new Socket();
+                socket.connect(new InetSocketAddress(this.host, this.port), 3000);
+                socket.setSoTimeout(1000 * 10);
 
-            final AdbHelper adbHelper = this;
-            if (connection == null) {
+                AdbCrypto crypto = loadOrCreateCrypto();
+                if (crypto == null) {
+                    try { socket.close(); } catch (IOException ignored) { }
+                    return false;
+                }
+
+                final AdbHelper adbHelper = this;
+                // 每次都基于新 socket 建立全新连接，避免复用绑定旧 socket 的失效 connection
                 connection = AdbConnection.create(socket, crypto);
+                final AdbConnection connRef = connection;
                 connection.setOnClosedListener(new AdbConnection.ConnectionOnClosedListener() {
                     @Override
                     public void onClosed() {
                         Log.i(TAG, "adb已断开连接。");
-                        Environment.toastInHandler(adbHelper.context, context.getString(R.string.app_name)  + "和adb服务已断开连接。");
-                        try {
-                            connection.close();
-                            connection = null;
-                        } catch (IOException e) {
-                            e.printStackTrace();
+                        Context ctx = adbHelper.context;
+                        if (ctx != null) {
+                            Environment.toastInHandler(ctx, ctx.getString(R.string.app_name)  + "和adb服务已断开连接。");
                         }
+                        // 断开清理放在独立线程：本回调运行在 connectionThread 内，
+                        // 直接调用 close()（内部 join 自身线程）会死锁，且持 connLock 会阻塞其他 ADB 操作
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    connRef.close();
+                                } catch (Exception e) {
+                                    e.printStackTrace();
+                                }
+                                // 仅当断开的就是当前 connection 时才置 null，避免误清新连接
+                                synchronized (connLock) {
+                                    if (connection == connRef) {
+                                        connection = null;
+                                    }
+                                }
+                            }
+                        }, "adb-close-cleanup").start();
                     }
                 });
-            }
 
-            connection.connect();
-            Log.i(TAG, "adb已连接成功。");
-            Environment.toastInHandler(adbHelper.context, context.getString(R.string.app_name)  + "和adb服务已连接成功。");
-            return true;
-        }catch(Exception e) {
-            Log.e(TAG, "adb连接失败，错误信息。" + e.toString(), e);
-            connection = null;
-            return false;
+                connection.connect();
+                Log.i(TAG, "adb已连接成功。");
+                Environment.toastInHandler(adbHelper.context, context.getString(R.string.app_name)  + "和adb服务已连接成功。");
+                return true;
+            }catch(Exception e) {
+                Log.e(TAG, "adb连接失败，错误信息。" + e.toString(), e);
+                connection = null;
+                return false;
+            }
         }
     }
 
@@ -192,29 +257,36 @@ public class AdbHelper {
      */
     public String execShell(String command, long timeoutMs) {
         if (command == null) return null;
-        if (connection == null) try2Connect();
-        if (connection == null) return null;
         AdbStream stream = null;
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-        try {
-            stream = connection.open("shell:" + command);
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    byte[] chunk = stream.read();
-                    if (chunk == null || chunk.length == 0) continue;
-                    buffer.write(chunk, 0, chunk.length);
-                } catch (IOException eof) {
-                    break;
+        synchronized (connLock) {
+            try {
+                if (connection == null && !try2Connect()) return null;
+                stream = connection.open("shell:" + command);
+                long deadline = System.currentTimeMillis() + timeoutMs;
+                while (true) {
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0) break;
+                    try {
+                        byte[] chunk = stream.read(remaining);
+                        if (chunk == null || chunk.length == 0) continue;
+                        buffer.write(chunk, 0, chunk.length);
+                    } catch (IOException e) {
+                        // "read timeout"（剩余时间耗尽）或流关闭/EOF 均停止读取，返回已收内容
+                        if (e.getMessage() != null && e.getMessage().contains("read timeout")) {
+                            Log.i(TAG, "execShell 读取超时: " + command);
+                        }
+                        break;
+                    }
                 }
-            }
-            return buffer.toString("UTF-8");
-        } catch (Exception e) {
-            Log.e(TAG, "execShell 执行失败: " + command, e);
-            return null;
-        } finally {
-            if (stream != null) {
-                try { stream.close(); } catch (Exception ignored) { }
+                return buffer.toString("UTF-8");
+            } catch (Exception e) {
+                Log.e(TAG, "execShell 执行失败: " + command, e);
+                return null;
+            } finally {
+                if (stream != null) {
+                    try { stream.close(); } catch (Exception ignored) { }
+                }
             }
         }
     }

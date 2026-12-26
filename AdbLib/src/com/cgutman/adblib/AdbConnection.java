@@ -9,7 +9,9 @@ import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * This class represents an ADB connection.
@@ -27,8 +29,9 @@ public class AdbConnection implements Closeable {
 
 	/** The last allocated local stream ID. The ID
 	 * chosen for the next stream will be this value + 1.
+	 * 使用 AtomicInteger 保证并发 open() 时自增原子性。
 	 */
-	private int lastLocalId;
+	private AtomicInteger lastLocalId;
 
 	/**
 	 * The input stream that this class uses to read from
@@ -75,8 +78,9 @@ public class AdbConnection implements Closeable {
 
 	/**
 	 * A hash map of our open streams indexed by local ID.
+	 * 使用 ConcurrentHashMap 保证连接线程与调用线程并发读写安全。
 	 **/
-	private HashMap<Integer, AdbStream> openStreams;
+	private Map<Integer, AdbStream> openStreams;
 
 	private ConnectionOnClosedListener onClosedListener;
 	public void setOnClosedListener(ConnectionOnClosedListener listener){
@@ -88,8 +92,8 @@ public class AdbConnection implements Closeable {
 	 */
 	private AdbConnection()
 	{
-		openStreams = new HashMap<Integer, AdbStream>();
-		lastLocalId = 0;
+		openStreams = new ConcurrentHashMap<Integer, AdbStream>();
+		lastLocalId = new AtomicInteger(0);
 		connectionThread = createConnectionThread();
 	}
 
@@ -240,13 +244,17 @@ public class AdbConnection implements Closeable {
 		});
 	}
 
+	/** connect()/getMaxData()/open() 等待对端响应的超时（毫秒） */
+	private static final long CONNECT_TIMEOUT_MS = 5000;
+	private static final long OPEN_TIMEOUT_MS = 10000;
+
 	/**
 	 * Gets the max data size that the remote client supports.
 	 * A connection must have been attempted before calling this routine.
 	 * This routine will block if a connection is in progress.
 	 * @return The maximum data size indicated in the connect packet.
 	 * @throws InterruptedException If a connection cannot be waited on.
-	 * @throws IOException if the connection fails
+	 * @throws IOException if the connection fails or waiting times out ("connect timeout")
 	 */
 	public int getMaxData() throws InterruptedException, IOException
 	{
@@ -255,8 +263,14 @@ public class AdbConnection implements Closeable {
 
 		synchronized (this) {
 			/* Block if a connection is pending, but not yet complete */
-			if (!connected)
-				wait();
+			long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
+			while (!connected) {
+				long remaining = deadline - System.currentTimeMillis();
+				if (remaining <= 0) {
+					throw new IOException("connect timeout");
+				}
+				wait(remaining);
+			}
 
 			if (!connected) {
 				throw new IOException("Connection failed");
@@ -287,8 +301,14 @@ public class AdbConnection implements Closeable {
 
 		/* Wait for the connection to go live */
 		synchronized (this) {
-			if (!connected)
-				wait();
+			long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
+			while (!connected) {
+				long remaining = deadline - System.currentTimeMillis();
+				if (remaining <= 0) {
+					throw new IOException("connect timeout");
+				}
+				wait(remaining);
+			}
 
 			if (!connected) {
 				throw new IOException("Connection failed");
@@ -309,15 +329,21 @@ public class AdbConnection implements Closeable {
 	 */
 	public AdbStream open(String destination) throws UnsupportedEncodingException, IOException, InterruptedException
 	{
-		int localId = ++lastLocalId;
+		int localId = lastLocalId.incrementAndGet();
 
 		if (!connectAttempted)
 			throw new IllegalStateException("connect() must be called first");
 
-		/* Wait for the connect response */
+		/* Wait for the connect response（带超时） */
 		synchronized (this) {
-			if (!connected)
-				wait();
+			long deadline = System.currentTimeMillis() + OPEN_TIMEOUT_MS;
+			while (!connected) {
+				long remaining = deadline - System.currentTimeMillis();
+				if (remaining <= 0) {
+					throw new IOException("open timeout");
+				}
+				wait(remaining);
+			}
 
 			if (!connected) {
 				throw new IOException("Connection failed");
@@ -329,18 +355,31 @@ public class AdbConnection implements Closeable {
 		openStreams.put(localId, stream);
 
 		/* Send the open */
-		outputStream.write(AdbProtocol.generateOpen(localId, destination));
-		outputStream.flush();
-		
-		/* Wait for the connection thread to receive the OKAY */
-		synchronized (stream) {
-			stream.wait();
+		try {
+			outputStream.write(AdbProtocol.generateOpen(localId, destination));
+			outputStream.flush();
+		} catch (IOException e) {
+			openStreams.remove(localId);
+			throw e;
 		}
-		
+
+		/* Wait for the connection thread to receive the OKAY（带超时） */
+		synchronized (stream) {
+			long deadline = System.currentTimeMillis() + OPEN_TIMEOUT_MS;
+			long remaining = deadline - System.currentTimeMillis();
+			if (remaining <= 0) {
+				openStreams.remove(localId);
+				throw new IOException("open timeout");
+			}
+			stream.wait(remaining);
+		}
+
 		/* Check if the open was rejected */
-		if (stream.isClosed())
+		if (stream.isClosed()) {
+			openStreams.remove(localId);
 			throw new ConnectException("Stream open actively rejected by remote peer");
-		
+		}
+
 		/* We're fully setup now */
 		return stream;
 	}
@@ -349,12 +388,12 @@ public class AdbConnection implements Closeable {
 	 * This function terminates all I/O on streams associated with this ADB connection
 	 */
 	private void cleanupStreams() {
-		/* Close all streams on this connection */
-		for (AdbStream s : openStreams.values()) {
+		/* Close all streams on this connection（ConcurrentHashMap 允许弱一致迭代） */
+		for (Map.Entry<Integer, AdbStream> entry : openStreams.entrySet()) {
 			/* We handle exceptions for each close() call to avoid
 			 * terminating cleanup for one failed close(). */
 			try {
-				s.close();
+				entry.getValue().close();
 			} catch (IOException e) {}
 		}
 		

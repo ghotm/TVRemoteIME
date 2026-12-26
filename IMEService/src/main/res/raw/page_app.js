@@ -37,8 +37,13 @@
       }
 
       function run(app) {
-        api.post(api.urls.run, { packageName: app.packageName }).then(function () {
-          api.toast.ok('已发送打开指令');
+        api.post(api.urls.run, { packageName: app.packageName }).then(function (res) {
+          if (res === null) return;
+          if (typeof res === 'string' && res.indexOf('error:') === 0) {
+            api.toast.err('打开失败：' + res.substring(6));
+          } else {
+            api.toast.ok('已在电视上打开「' + (app.lable || app.packageName) + '」');
+          }
         });
       }
 
@@ -70,8 +75,13 @@
       }
 
       function openSettings() {
-        api.post(api.urls.runSystem, { packageName: 'android.settings.SETTINGS' }).then(function () {
-          api.toast.ok('已打开电视的系统设置');
+        api.post(api.urls.runSystem, { packageName: 'android.settings.SETTINGS' }).then(function (res) {
+          if (res === null) return;
+          if (typeof res === 'string' && res.indexOf('error:') === 0) {
+            api.toast.err('打开系统设置失败：' + res.substring(6));
+          } else {
+            api.toast.ok('已在电视上打开系统设置');
+          }
         });
       }
 

@@ -107,6 +107,7 @@ public class FileRequestProcesser  implements RequestProcesser {
         JSONArray files = new JSONArray();
         try {
             File[] subfiles = path.listFiles();
+            if (subfiles == null) subfiles = new File[0];
             Arrays.sort(subfiles, new Comparator<File>() {
                 @Override
                 public int compare(File f1, File f2) {
@@ -118,8 +119,9 @@ public class FileRequestProcesser  implements RequestProcesser {
                 if(file.isHidden()) continue;
                 JSONObject item = new JSONObject();
                 item.put("name", file.getName());
-                item.put("path", file.getPath().substring(root.length()));
-                item.put("fullPath", file.getPath());
+                String filePath = file.getPath();
+                item.put("path", filePath.startsWith(root) ? filePath.substring(root.length()) : filePath);
+                item.put("fullPath", filePath);
                 if (file.isDirectory()) {
                     //item.put("total", 0);
                     dirs.put(item);
@@ -131,7 +133,12 @@ public class FileRequestProcesser  implements RequestProcesser {
             }
 
             JSONObject data = new JSONObject();
-            if(!TextUtils.isEmpty(dirName) && dirName != "/") data.put("parent", path.getParent().substring(root.length()));
+            if(!TextUtils.isEmpty(dirName) && dirName != "/") {
+                File parent = path.getParentFile();
+                String parentPath = parent == null ? "/" : parent.getPath();
+                String parentRelative = parentPath.startsWith(root) ? parentPath.substring(root.length()) : "/";
+                data.put("parent", TextUtils.isEmpty(parentRelative) ? "/" : parentRelative);
+            }
             data.put("dirs", dirs);
             data.put("files", files);
             return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK, data.toString());
@@ -150,9 +157,11 @@ public class FileRequestProcesser  implements RequestProcesser {
             return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.NOT_FOUND, "Error 404, file not found.");
         }
         try{
+            // 用真实文件长度作为 Content-Length；InputStream.available() 对大于 2GB 或部分流不准
+            long fileLength = file.length();
             InputStream inputStream = new FileInputStream(file);
             return RemoteServer.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
-                    NanoHTTPD.getMimeTypeForFile(file.getName()) + "; charset=utf-8", inputStream, (long)inputStream.available());
+                    NanoHTTPD.getMimeTypeForFile(file.getName()) + "; charset=utf-8", inputStream, fileLength);
         } catch (Exception e) {
             return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.NOT_FOUND, "Error 404, file not found.");
         }

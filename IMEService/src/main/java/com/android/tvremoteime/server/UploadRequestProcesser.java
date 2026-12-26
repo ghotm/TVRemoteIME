@@ -58,8 +58,32 @@ public class UploadRequestProcesser implements RequestProcesser {
         if(TextUtils.isEmpty(localFilename)){
             return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK,  "{\"success\":false}");
         }else{
-            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK,  String.format("{\"success\":true, \"filePath\":\"%s\"}", localFilename.replaceAll("\\\\", "\\\\")));
+            String safePath = localFilename.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ");
+            return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK,  String.format("{\"success\":true, \"filePath\":\"%s\"}", safePath));
         }
+    }
+
+    /**
+     * 净化上传文件名，防止路径穿越（../）与非法字符：
+     * 1. 仅取路径最后一段（getBaseName），去除任何目录部分
+     * 2. 拒绝空 / "." / ".."
+     * 3. 将 \ / : * ? " < > | 及控制字符替换为 "_"，保留中文与空格
+     * @return 净化后的文件名；非法时返回 null
+     */
+    private static String sanitizeFileName(String rawName) {
+        if (rawName == null) return null;
+        String name;
+        try {
+            name = new File(rawName).getName();
+        } catch (Exception e) {
+            return null;
+        }
+        name = name.trim();
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)) return null;
+        name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]", "_");
+        name = name.trim();
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)) return null;
+        return name;
     }
 
     /**
@@ -74,7 +98,9 @@ public class UploadRequestProcesser implements RequestProcesser {
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     "TVRemoteIME");
             if (!targetDir.exists() && !targetDir.mkdirs()) return localFilename;
-            String fileName = TextUtils.isEmpty(uploadFileName) ? src.getName() : uploadFileName;
+            String rawName = TextUtils.isEmpty(uploadFileName) ? src.getName() : uploadFileName;
+            String fileName = sanitizeFileName(rawName);
+            if (fileName == null) return localFilename;
             File dest = new File(targetDir, fileName);
             if (dest.exists()) {
                 dest = new File(targetDir, System.currentTimeMillis() + "_" + fileName);

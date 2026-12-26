@@ -5,6 +5,8 @@ import android.text.TextUtils;
 
 import com.android.tvremoteime.VideoPlayHelper;
 
+import player.settings.GlobalSettings;
+
 import java.util.Map;
 
 import org.json.JSONArray;
@@ -63,7 +65,14 @@ public class PlayRequestProcesser implements RequestProcesser {
             case "/changePlayFFI":
                 if (!TextUtils.isEmpty(params.get("speedInterval"))) {
                     try {
-                        fastForwardInterval = Integer.parseInt(params.get("speedInterval")) * 1000;
+                        // speedInterval 单位为秒；钳制到 1..600 防止 int*1000 溢出与异常值。
+                        // 播放器 XLVideoPlayActivity.onKeyDown 读取的是 GlobalSettings.FastForwardInterval
+                        // （单位毫秒），必须同步写入该静态变量，否则 Web 端设置快进秒数无效。
+                        int seconds = Integer.parseInt(params.get("speedInterval").trim());
+                        if (seconds < 1) seconds = 1;
+                        if (seconds > 600) seconds = 600;
+                        fastForwardInterval = seconds * 1000;
+                        GlobalSettings.FastForwardInterval = fastForwardInterval;
                     } catch (NumberFormatException ignored) {
                     }
                 }

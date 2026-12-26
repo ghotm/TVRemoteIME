@@ -75,7 +75,9 @@ public class SecurityManager {
         try {
             String canonicalFile = file.getCanonicalPath();
             String canonicalBase = baseDir.getCanonicalPath();
-            return canonicalFile.startsWith(canonicalBase);
+            // 精确等于基目录，或位于基目录子路径下；防止 "/base-evil" 误匹配 "/base"
+            return canonicalFile.equals(canonicalBase)
+                    || canonicalFile.startsWith(canonicalBase + File.separator);
         } catch (IOException e) {
             Log.e(TAG, "Failed to validate path", e);
             return false;

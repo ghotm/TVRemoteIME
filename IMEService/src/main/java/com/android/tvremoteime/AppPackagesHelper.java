@@ -270,6 +270,10 @@ public class AppPackagesHelper {
             if(helper == null){
                 return "ADB 未初始化";
             }
+            // 命令注入防护：包名必须为合法格式，才允许拼入 shell 命令
+            if(packageName == null || !packageName.matches("[A-Za-z0-9_.]+")){
+                return "包名不合法";
+            }
             String output = helper.execShell("pm uninstall --user 0 " + packageName, 8000);
             if(output == null){
                 return "ADB 连接不可用（请在设备上开启网络调试后重试）";
@@ -340,17 +344,52 @@ public class AppPackagesHelper {
         }
     }
 
-    public static void runPackage(final String packageName, final Context context){
-        if(getApplicationInfo(packageName, context) == null)return;;
+    /**
+     * 解析应用启动入口：
+     * 1. 优先探测 LEANBACK_LAUNCHER（TV 应用常只有该入口，getLaunchIntentForPackage 查不到）
+     * 2. 再探测 CATEGORY_LAUNCHER（手机版入口）
+     * 3. 都无则回退 getLaunchIntentForPackage
+     * 返回的 Intent 一律带 FLAG_ACTIVITY_NEW_TASK（Service 上下文启动 Activity 必需）
+     */
+    private static Intent resolveLaunchIntent(PackageManager pm, String packageName){
+        String[] categories = new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER};
+        for(String category : categories){
+            Intent probe = new Intent(Intent.ACTION_MAIN);
+            probe.setPackage(packageName);
+            probe.addCategory(category);
+            ResolveInfo resolveInfo = pm.resolveActivity(probe, 0);
+            if(resolveInfo != null && resolveInfo.activityInfo != null){
+                Intent launchIntent = new Intent(Intent.ACTION_MAIN);
+                launchIntent.setClassName(packageName, resolveInfo.activityInfo.className);
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return launchIntent;
+            }
+        }
+        Intent launchIntent = pm.getLaunchIntentForPackage(packageName);
+        if(launchIntent != null){
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        return launchIntent;
+    }
+
+    /**
+     * 运行应用
+     * @return "ok" 启动成功；"error:未找到应用入口" 解析不到入口；"error:" + 异常消息 启动出错
+     */
+    public static String runPackage(final String packageName, final Context context){
+        if(getApplicationInfo(packageName, context) == null) return "error:未找到应用入口";
         try {
             PackageManager pm = context.getPackageManager();
-            Intent intent = pm.getLaunchIntentForPackage(packageName);
-            if(intent != null){
-                context.startActivity(intent);
+            Intent intent = resolveLaunchIntent(pm, packageName);
+            if(intent == null){
+                return "error:未找到应用入口";
             }
+            context.startActivity(intent);
             Log.i(IMEService.TAG, String.format("已运行应用包[%s]", packageName));
+            return "ok";
         }catch (Exception ex){
             Log.e(IMEService.TAG, String.format("运行应用包[%s]出错", packageName), ex);
+            return "error:" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
         }
     }
     /**
@@ -358,9 +397,10 @@ public class AppPackagesHelper {
      * 1. 参数为显式包名 → 按包名启动其入口
      * 2. 参数为标准 action → 解析存在才启动（避免 ActivityNotFoundException）
      * 3. 常见系统设置包（com.android.settings / com.tcl.settings 等）逐个尝试启动
-     * 4. 全部失败返回 false（调用方提示用户）
+     * 4. 全部失败返回失败文本（调用方提示用户）
+     * @return "ok" 启动成功；否则 "error:" + 失败原因
      */
-        public static boolean runSystemPackage(final String packageName, final Context context){
+        public static String runSystemPackage(final String packageName, final Context context){
         try {
             PackageManager pm = context.getPackageManager();
             // 1. 通用方案：参数含点优先按包名、再按 action 尝试（resolveActivity 通过才启动）
@@ -372,14 +412,14 @@ public class AppPackagesHelper {
                 if(pm.resolveActivity(pkgIntent, 0) != null){
                     context.startActivity(pkgIntent);
                     Log.i(IMEService.TAG, String.format("已运行系统应用包[%s]", packageName));
-                    return true;
+                    return "ok";
                 }
                 Intent actionIntent = new Intent(packageName);
                 actionIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 if(pm.resolveActivity(actionIntent, 0) != null){
                     context.startActivity(actionIntent);
                     Log.i(IMEService.TAG, String.format("已运行系统应用包[%s]", packageName));
-                    return true;
+                    return "ok";
                 }
             }
             // 2. 已知设置包优先（覆盖主流系统与常见电视品牌，比动态扫描更可靠）
@@ -392,7 +432,7 @@ public class AppPackagesHelper {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(launchIntent);
                     Log.i(IMEService.TAG, String.format("已运行系统应用包[%s]", pkg));
-                    return true;
+                    return "ok";
                 }
             }
             // 3. 模糊定位兜底：动态扫描系统应用，仅精确匹配「设置」类，避免误命中第三方应用
@@ -413,15 +453,16 @@ public class AppPackagesHelper {
                         try {
                             context.startActivity(launchIntent);
                             Log.i(IMEService.TAG, String.format("已运行系统应用包[%s]", pkg));
-                            return true;
+                            return "ok";
                         } catch (Exception ignore) { }
                     }
                 }
             }
         }catch (Exception ex){
             Log.e(IMEService.TAG, String.format("运行系统应用包[%s]出错", packageName), ex);
+            return "error:" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
         }
-        return false;
+        return "error:未找到系统应用入口";
     }
     public static byte[] getAppIcon(String packageName, Context context){
         ApplicationInfo applicationInfo = getApplicationInfo(packageName, context);

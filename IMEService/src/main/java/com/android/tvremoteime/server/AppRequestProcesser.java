@@ -62,16 +62,18 @@ public class AppRequestProcesser implements RequestProcesser {
                     return RemoteServer.createJSONResponse(NanoHTTPD.Response.Status.OK,
                             "{\"code\":\"" + code + "\",\"msg\":\"" + safeMsg + "\"}");
                 }
-                case "/run":
-                    if (params.get("packageName") != null) {
-                        AppPackagesHelper.runPackage(params.get("packageName"), this.context);
-                    }
-                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK,"ok");
-                case "/runSystem":
-                    if (params.get("packageName") != null) {
-                        AppPackagesHelper.runSystemPackage(params.get("packageName"), this.context);
-                    }
-                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK,"ok");
+                case "/run": {
+                    String r = params.get("packageName") == null
+                            ? "error:缺少包名"
+                            : AppPackagesHelper.runPackage(params.get("packageName"), this.context);
+                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, r);
+                }
+                case "/runSystem": {
+                    String r = params.get("packageName") == null
+                            ? "error:缺少包名"
+                            : AppPackagesHelper.runSystemPackage(params.get("packageName"), this.context);
+                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, r);
+                }
                 default:
                     return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.NOT_FOUND, "Error 404, file not found.");
             }

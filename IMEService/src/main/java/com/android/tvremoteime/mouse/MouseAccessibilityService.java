@@ -59,16 +59,6 @@ public class MouseAccessibilityService extends AccessibilityService {
 
         initScreenSize();
         initCursorOverlay();
-
-        // 初始化AdbHelper作为回退方案
-        if (AdbHelper.getInstance() == null) {
-            AdbHelper.createInstance();
-            Log.i(TAG, "AdbHelper instance created");
-        }
-        // 初始化ADB服务连接
-        if (AdbHelper.initService(this)) {
-            Log.i(TAG, "AdbHelper service initialized");
-        }
     }
 
     @Override
@@ -281,11 +271,25 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
     }
 
     /**
+     * 获取已就绪的 ADB 客户端（按需初始化，不主动连接）。
+     * 注意：不在 onServiceConnected 预热连接，仅在真正需要 shell 回退时使用。
+     */
+    private AdbHelper ensureAdbHelper() {
+        if (AdbHelper.getInstance() == null) {
+            AdbHelper.createInstance();
+        }
+        try {
+            AdbHelper.initService(getApplicationContext());
+        } catch (Exception ignored) { }
+        return AdbHelper.getInstance();
+    }
+
+    /**
      * 通过shell命令执行点击（回退方案）
      */
     private boolean performClickViaShell(int x, int y) {
         // 尝试使用AdbHelper
-        AdbHelper adbHelper = AdbHelper.getInstance();
+        AdbHelper adbHelper = ensureAdbHelper();
         Log.w(TAG, "performClickViaShell: AdbHelper instance: " + (adbHelper != null ? "exists" : "null"));
         if (adbHelper != null) {
             Log.w(TAG, "performClickViaShell: AdbHelper isRunning: " + adbHelper.isRunning());
@@ -352,7 +356,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
      */
     private boolean performLongClickViaShell(int x, int y, int duration) {
         // 尝试使用AdbHelper
-        AdbHelper adbHelper = AdbHelper.getInstance();
+        AdbHelper adbHelper = ensureAdbHelper();
         if (adbHelper != null && adbHelper.isRunning()) {
             String command = String.format("shell:input swipe %d %d %d %d %d", x, y, x, y, duration);
             adbHelper.sendData(command);
@@ -502,7 +506,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
      */
     private boolean performSwipeViaShell(int startX, int startY, int endX, int endY) {
         // 尝试使用AdbHelper
-        AdbHelper adbHelper = AdbHelper.getInstance();
+        AdbHelper adbHelper = ensureAdbHelper();
         if (adbHelper != null && adbHelper.isRunning()) {
             String command = String.format("shell:input swipe %d %d %d %d 200", startX, startY, endX, endY);
             adbHelper.sendData(command);

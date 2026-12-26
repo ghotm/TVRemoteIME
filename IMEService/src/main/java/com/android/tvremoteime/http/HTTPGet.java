@@ -19,7 +19,7 @@ import javax.net.ssl.HttpsURLConnection;
  */
 public class HTTPGet {
     public static String readString(String uri){
-        HTTPSTrustManager.allowAllSSL();
+        // 已移除 HTTPSTrustManager.allowAllSSL() 全局 trust-all，HTTPS 证书校验回归系统默认
         try {
             URL url = new URL(uri);
             HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
@@ -61,7 +61,7 @@ public class HTTPGet {
     }
 
     public static boolean downloadFile(String uri, File file){
-        HTTPSTrustManager.allowAllSSL();
+        // 已移除 HTTPSTrustManager.allowAllSSL() 全局 trust-all，HTTPS 证书校验回归系统默认
         try {
             URL url = new URL(uri);
             HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();

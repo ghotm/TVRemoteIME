@@ -246,6 +246,7 @@
         });
       }
 
+      var ctxHandler = function (e) { e.preventDefault(); };
       var timer = null;
       onMounted(function () {
         refreshStatus();
@@ -260,10 +261,24 @@
           el.addEventListener('mousemove', move);
           el.addEventListener('mouseup', end);
           el.addEventListener('mouseleave', end);
-          el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+          el.addEventListener('contextmenu', ctxHandler);
         }
       });
-      onUnmounted(function () { if (timer) clearInterval(timer); });
+      onUnmounted(function () {
+        if (timer) clearInterval(timer);
+        var el = padEl.value;
+        if (el) {
+          el.removeEventListener('touchstart', start);
+          el.removeEventListener('touchmove', move);
+          el.removeEventListener('touchend', end);
+          el.removeEventListener('touchcancel', end);
+          el.removeEventListener('mousedown', start);
+          el.removeEventListener('mousemove', move);
+          el.removeEventListener('mouseup', end);
+          el.removeEventListener('mouseleave', end);
+          el.removeEventListener('contextmenu', ctxHandler);
+        }
+      });
 
       return {
         sensitivity: sensitivity, swipeDistance: swipeDistance, longPressDuration: longPressDuration,

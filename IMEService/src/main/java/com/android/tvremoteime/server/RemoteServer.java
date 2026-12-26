@@ -85,6 +85,45 @@ public class RemoteServer extends NanoHTTPD
     }
 
     public static String getLocalIPAddress(Context context){
+        // 1. 优先遍历网卡：wlan0 > 任意非 loopback IPv4 site-local（覆盖 eth0 有线盒子）
+        try {
+            String fallbackIpv4 = null;
+            Enumeration<NetworkInterface> enumerationNi = NetworkInterface.getNetworkInterfaces();
+            while (enumerationNi != null && enumerationNi.hasMoreElements()) {
+                NetworkInterface networkInterface = enumerationNi.nextElement();
+                if (networkInterface == null) continue;
+                String interfaceName = networkInterface.getName();
+                if (interfaceName == null) continue;
+                boolean isLoopbackOrDown;
+                try {
+                    isLoopbackOrDown = networkInterface.isLoopback() || !networkInterface.isUp();
+                } catch (SocketException e) {
+                    continue;
+                }
+                if (isLoopbackOrDown || "lo".equals(interfaceName)) continue;
+                Enumeration<InetAddress> enumIpAddr = networkInterface.getInetAddresses();
+                while (enumIpAddr.hasMoreElements()) {
+                    InetAddress inetAddress = enumIpAddr.nextElement();
+                    if (inetAddress instanceof Inet4Address
+                            && !inetAddress.isLoopbackAddress()
+                            && inetAddress.isSiteLocalAddress()) {
+                        String hostAddress = inetAddress.getHostAddress();
+                        if ("wlan0".equals(interfaceName)) {
+                            return hostAddress;
+                        }
+                        if (fallbackIpv4 == null) {
+                            fallbackIpv4 = hostAddress;
+                        }
+                    }
+                }
+            }
+            if (fallbackIpv4 != null) {
+                return fallbackIpv4;
+            }
+        } catch (Exception e) {
+            Log.e(IMEService.TAG, "遍历网卡获取本地IP出错", e);
+        }
+        // 2. 回退原逻辑：wifi 管理器
         WifiManager wifiManager = (WifiManager)context.getSystemService(Context.WIFI_SERVICE);
         int ipAddress = wifiManager.getConnectionInfo().getIpAddress();
         if(ipAddress == 0){

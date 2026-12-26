@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
 import android.os.Handler;
 import android.text.TextUtils;
 import android.util.JsonReader;
@@ -17,6 +19,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
+import java.util.Set;
 /**
  * Created by kingt on 2018/4/11.
  */
@@ -68,7 +74,7 @@ public class AutoUpdateManager {
                                     builder.setNegativeButton("马上更新", new DialogInterface.OnClickListener() {
                                         @Override
                                         public void onClick(DialogInterface dialog, int which) {
-                                            AppPackagesHelper.installPackage(localFile, context);
+                                            installUpdateApk();
                                             dialog.dismiss();
                                         }
                                     });
@@ -78,7 +84,8 @@ public class AutoUpdateManager {
                                         dialog.setCanceledOnTouchOutside(false);
                                         dialog.show();
                                     } catch (Exception ex) {
-                                        AppPackagesHelper.installPackage(localFile, context);
+                                        // 弹窗兜底分支：同样先过签名校验，通过才允许安装
+                                        installUpdateApk();
                                     }
                                 }
                             });
@@ -98,6 +105,93 @@ public class AutoUpdateManager {
             return packageInfo.versionCode;
         }catch (PackageManager.NameNotFoundException e){}
         return -1;
+    }
+
+    /**
+     * 校验更新 APK 签名通过后发起安装；签名缺失或与当前应用不一致则拒绝安装。
+     */
+    private void installUpdateApk(){
+        if(!isUpdateApkSignatureValid(this.localFile)){
+            Log.w(TAG, "installUpdateApk: update APK signature missing or mismatch, install refused. file=" + this.localFile.getAbsolutePath());
+            return;
+        }
+        AppPackagesHelper.installPackage(this.localFile, context);
+    }
+
+    /**
+     * 比较下载的更新 APK 与当前已安装应用的签名证书（SHA-256 摘要集合是否相交）。
+     * 拿不到任一方签名（null/空）时返回 false（拒绝安装）。
+     */
+    private boolean isUpdateApkSignatureValid(File apkFile){
+        try {
+            PackageManager pm = context.getPackageManager();
+            String apkPath = apkFile.getAbsolutePath();
+            // 部分 ROM 的 getPackageArchiveInfo 需要 GET_SIGNATURES 才返回签名，两种 flags 都传，任一拿到即可
+            int archiveFlags = PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES;
+            PackageInfo ownInfo;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ownInfo = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            } else {
+                ownInfo = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+            }
+            PackageInfo apkInfo = pm.getPackageArchiveInfo(apkPath, archiveFlags);
+
+            Set<String> ownDigests = extractSignatureDigests(ownInfo);
+            Set<String> apkDigests = extractSignatureDigests(apkInfo);
+            if (ownDigests.isEmpty()) {
+                Log.w(TAG, "isUpdateApkSignatureValid: cannot read own package signatures");
+                return false;
+            }
+            if (apkDigests.isEmpty()) {
+                Log.w(TAG, "isUpdateApkSignatureValid: cannot read downloaded APK signatures, path=" + apkPath);
+                return false;
+            }
+            for (String digest : apkDigests) {
+                if (ownDigests.contains(digest)) {
+                    return true;
+                }
+            }
+            Log.w(TAG, "isUpdateApkSignatureValid: APK signature does not match current app, path=" + apkPath);
+            return false;
+        } catch (Exception e) {
+            Log.w(TAG, "isUpdateApkSignatureValid", e);
+            return false;
+        }
+    }
+
+    /**
+     * 提取 PackageInfo 中全部签名证书的 SHA-256 摘要（十六进制小写）。
+     * 优先 SigningInfo（API 28+），回退 deprecated 的 signatures 字段（兼容旧 ROM 及 getPackageArchiveInfo）。
+     */
+    private static Set<String> extractSignatureDigests(PackageInfo info){
+        Set<String> result = new HashSet<String>();
+        if(info == null) return result;
+
+        Signature[] signatures = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            signatures = info.signingInfo.getApkContentsSigners();
+        }
+        if (signatures == null && info.signatures != null) {
+            signatures = info.signatures;
+        }
+        if (signatures == null) return result;
+
+        for (Signature signature : signatures) {
+            if (signature == null) continue;
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(signature.toByteArray());
+                StringBuilder hex = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+                    hex.append(Character.forDigit(b & 0xF, 16));
+                }
+                result.add(hex.toString());
+            } catch (NoSuchAlgorithmException e) {
+                Log.w(TAG, "extractSignatureDigests", e);
+            }
+        }
+        return result;
     }
 
     private JSONObject getServerVersionObj(){

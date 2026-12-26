@@ -74,9 +74,9 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     private Uri mVideoUri;
     /** 强制按「点播」播放（影视仓等 VOD 场景）：忽略 isLiveMedia() 对 http(s) 直链的直播启发式。 */
     private boolean forceVod = false;
-    /** 影视仓剧集列表（同一线路）：用于播完自动播放下一集；null 表示不连播。 */
-    private String[] mEpisodeUrls = null;
-    private String[] mEpisodeNames = null;
+    /** 影视仓剧集列表（同一线路）：用于播完自动播放下一集；null 表示不连播。volatile：setEpisodes 可能从非主线程写入（#15）。 */
+    private volatile String[] mEpisodeUrls = null;
+    private volatile String[] mEpisodeNames = null;
     /** 当前集是否发生播放错误：防止错误被 onCompletion 误当作「播完」而自动跳下一集。 */
     private boolean mPlaybackErrored = false;
 
@@ -101,6 +101,8 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     private boolean instantSeeking = false;
     private boolean portrait;
     private int currentPosition;
+    /** 切后台前是否正在播放（#12）：onStop 记录，onResume 仅在此时恢复播放，避免后台回来从头播。 */
+    private boolean wasPlaying = false;
 
     private WakeLock mWakeLock = null;
 
@@ -456,6 +458,11 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
         if (mEpisodeNames != null && index < mEpisodeNames.length && !TextUtils.isEmpty(mEpisodeNames[index])) {
             mVideoTitle = mEpisodeNames[index];
         }
+        // 清除遗留的 handler 消息（#4）：防止尚未触发的 MESSAGE_RESTART_PLAY 用
+        // taskInstance().getPlayUrl()（迅雷任务地址/旧集地址）覆盖刚设置的直链地址，
+        // MESSAGE_LIVE_RESTART 同理避免旧直播重试逻辑干扰新一集。
+        handler.removeMessages(MESSAGE_RESTART_PLAY);
+        handler.removeMessages(MESSAGE_LIVE_RESTART);
         handler.post(new Runnable() {
             @Override
             public void run() {
@@ -483,6 +490,19 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
         // 记录播放错误：IjkVideoView 在错误未被消费时会回调 onCompletion，
         // 若不标记，会把「播放失败」误当作「播放完成」而自动跳到下一集。
         mPlaybackErrored = true;
+        // 返回 false 后，IjkVideoView.onError 仅在 getWindowToken()!=null 时弹 Toast 并回调
+        // onCompletion；窗口 token 为空时两者都不做，界面会卡在 loading/错误态（#11）。
+        // 此处自行结束 Activity，确保不会卡死（post 到主线程，避免在错误回调栈内直接 finish）。
+        if (getWindowToken() == null) {
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isFinishing()) {
+                        XLVideoPlayActivity.this.finish();
+                    }
+                }
+            });
+        }
         return false;
     }
 
@@ -988,8 +1008,10 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
                     $.id(R.id.app_video_loading).visible();
                     String uri = xlDownloadManager.taskInstance().getPlayUrl();
                     if(TextUtils.isEmpty(uri)) {
-                        Toast.makeText(XLVideoPlayActivity.this, "没有播放资源地址，退出播放任务。", Toast.LENGTH_LONG).show();
-                        finish();
+                        // 空保护（#4）：uri 为空时不 finish，直接返回，避免连播切换集数期间
+                        // 被残留的旧消息误判为「无播放地址」而退出播放
+                        Log.w(TAG, "MESSAGE_RESTART_PLAY: play url is empty, skip restart.");
+                        return;
                     }
                     setVideoPath(uri);
                     seekTo(0);
@@ -1021,7 +1043,8 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
         if (null != mWakeLock && (!mWakeLock.isHeld())) {
             mWakeLock.acquire();
         }
-        if (!mVideoView.isPlaying()) {
+        // 仅恢复切后台前正在播放的场景（#12）：避免后台回来无条件 resume + seekTo 从头播放
+        if (wasPlaying && !mVideoView.isPlaying()) {
             resume();
             if (isLive) {
                 seekTo(0);
@@ -1029,13 +1052,16 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
                 seekTo(currentPosition);
             }
         }
+        wasPlaying = false;
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        if (mVideoView.isPlaying()) {
-            currentPosition = 0;
+        // 记录切后台前是否在播放（#12），保留当前位置（不再清零 currentPosition）
+        wasPlaying = mVideoView != null && mVideoView.isPlaying();
+        if (wasPlaying) {
+            getCurrentPosition();
             pause();
         }
     }
@@ -1044,8 +1070,14 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     protected void onDestroy() {
         super.onDestroy();
 
-        runningInstance = null;
-        isRunning = false;
+        // 仅当销毁的是当前运行实例时才清静态引用（#3）：
+        // 防止旧实例（如被 stopIfRunning 标记后 finish）销毁时清掉新实例的引用
+        if (runningInstance == this) {
+            runningInstance = null;
+            isRunning = false;
+        }
+        // 防止销毁后 handler 残留消息继续操作播放器/界面（#8）
+        handler.removeCallbacksAndMessages(null);
 
         if(mVideoView != null) stop();
         xlDownloadManager.taskInstance().stopTask();

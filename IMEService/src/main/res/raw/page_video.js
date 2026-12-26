@@ -261,13 +261,7 @@
         liveBackupsOpen.value = !liveBackupsOpen.value;
         if (!liveBackupsOpen.value) return;
         api.get('/live/backups').then(function (data) {
-          if (data && data.code === '0' || (data && data.list)) {
-            liveBackups.value = data.list || [];
-          } else if (data && data.list) {
-            liveBackups.value = data.list;
-          } else {
-            liveBackups.value = [];
-          }
+          liveBackups.value = (data && data.list) ? data.list : [];
         });
       }
       function restoreBackup(file) {
@@ -290,8 +284,6 @@
 
       onMounted(function () {
         loadTV();
-        var v = parseInt(speedInterval.value, 10);
-        if (!isNaN(v)) api.post('/changePlayFFI', { speedInterval: v }, { silent: true });
       });
       onUnmounted(function () { if (livePollTimer) clearTimeout(livePollTimer); });
 

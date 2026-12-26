@@ -120,7 +120,7 @@
         api.get('/movie/sources').then(function (data) {
           sourcesLoadBusy.value = false;
           sourcesLoaded.value = true;
-          if (!data || data.list === undefined) { sourcesStatus.value = '源列表加载失败'; return; }
+          if (!data || data.code !== 0 || !data.list) { sourcesStatus.value = '源列表加载失败'; return; }
           sources.value = data.list || [];
           lastUpdated.value = data.lastUpdated || 0;
         });

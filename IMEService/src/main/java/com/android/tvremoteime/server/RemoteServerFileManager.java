@@ -37,6 +37,10 @@ public class RemoteServerFileManager implements NanoHTTPD.TempFileManager {
     }
     public static void resetBaseDir(Context context){
         baseDir = context.getExternalFilesDir(null);
+        if (baseDir == null) {
+            // 外置存储不可用时回退到应用内部目录，避免后续 new File(null, ...) NPE
+            baseDir = context.getFilesDir();
+        }
         filesDir = new File(baseDir, "files");
         tmpDataDir = new File(baseDir, "temp");
         playerCacheDir = new File(baseDir, "xlplayer");
@@ -118,17 +122,19 @@ public class RemoteServerFileManager implements NanoHTTPD.TempFileManager {
 
     public static void clearAllFiles(){
         try{
-            if(filesDir.exists()) deleteDirFiles(filesDir);
-            if(tmpDataDir.exists()) deleteDirFiles(filesDir);
+            if(filesDir != null && filesDir.exists()) deleteDirFiles(filesDir);
+            if(tmpDataDir != null && tmpDataDir.exists()) deleteDirFiles(tmpDataDir);
             if(playerCacheDir != null && playerCacheDir.exists()) deleteDirFiles(playerCacheDir);
             File torrentFile = getPlayTorrentFile();
-            if(torrentFile.exists()) torrentFile.delete();
+            if(torrentFile != null && torrentFile.exists()) torrentFile.delete();
         }catch (Exception ignored){
 
         }
     }
     public static void deleteDirFiles(File file){
+        if (file == null) return;
         File[] files =  file.listFiles();
+        if (files == null) return;
         for (File f : files) {
             try {
                 if(f.isDirectory())deleteDirFiles(f);
