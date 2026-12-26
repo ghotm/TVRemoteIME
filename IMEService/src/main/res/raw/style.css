@@ -184,8 +184,8 @@ img { max-width: 100%; }
 .tv-remote-layout { display: grid; grid-template-columns: minmax(330px, 440px) minmax(0, 1fr); gap: 18px; align-items: start; }
 .tv-remote-card { padding: 18px 14px !important; }
 .tv-dpad-wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; }
-.tv-dpad { display: grid; grid-template-columns: 84px auto 84px; align-items: center; gap: 14px; }
-.tv-dpad-side { display: flex; flex-direction: column; gap: 14px; }
+.tv-dpad { display: grid; grid-template-columns: 84px auto 84px; align-items: center; gap: 24px; }
+.tv-dpad-side { display: flex; flex-direction: column; gap: 22px; }
 .tv-dpad-fn {
 	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
 	width: 84px; height: 84px; border-radius: var(--r-md);
@@ -194,7 +194,7 @@ img { max-width: 100%; }
 }
 .tv-dpad-fn:hover { background: var(--c-primary-soft); border-color: var(--c-primary); }
 .tv-dpad-fn:active { transform: scale(0.96); }
-.tv-dpad-center { display: grid; grid-template-columns: repeat(3, 78px); grid-template-rows: repeat(3, 78px); gap: 8px; }
+.tv-dpad-center { display: grid; grid-template-columns: repeat(3, 78px); grid-template-rows: repeat(3, 78px); gap: 10px; }
 .tv-dpad-btn {
 	display: flex; align-items: center; justify-content: center;
 	border: 2px solid #9ECDE8; border-radius: 22px;
@@ -223,7 +223,7 @@ img { max-width: 100%; }
 .tv-remote-side .tv-row { flex-wrap: wrap; }
 
 /* ---------- 触摸板 ---------- */
-.tv-touchpad-card { display: flex; flex-direction: column; gap: 16px; }
+.tv-touchpad-card { display: flex; flex-direction: column; gap: 22px; }
 .tv-touchpad-area {
 	height: 300px; border-radius: var(--r-lg);
 	border: 2px dashed #8DC4E4;
@@ -233,13 +233,13 @@ img { max-width: 100%; }
 	color: var(--c-text-2);
 }
 .tv-touchpad-hint { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 17px; pointer-events: none; }
-.tv-touchpad-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.tv-touchpad-actions { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 6px; }
 .tv-touchpad-actions .tv-action-btn { flex: 1 1 110px; }
-.tv-touchpad-settings { display: flex; flex-direction: column; gap: 10px; }
+.tv-touchpad-settings { display: flex; flex-direction: column; gap: 14px; }
 .tv-slider-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) 64px; align-items: center; gap: 14px; font-size: 17px; }
 .tv-slider-row > span { font-weight: 600; }
 .tv-slider-row > b { text-align: right; color: var(--c-primary-dark); }
-.tv-touchpad-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tv-touchpad-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px dashed var(--c-border); }
 
 /* ---------- 应用管理 ---------- */
 .tv-app-list { display: flex; flex-direction: column; gap: 10px; }
@@ -389,9 +389,9 @@ img { max-width: 100%; }
 }
 @media (max-width: 640px) {
 	body { font-size: 16px; }
-	.tv-dpad { grid-template-columns: 70px auto 70px; gap: 8px; }
+	.tv-dpad { grid-template-columns: 70px auto 70px; gap: 14px; }
 	.tv-dpad-fn { width: 70px; height: 74px; font-size: 14px; }
-	.tv-dpad-center { grid-template-columns: repeat(3, 66px); grid-template-rows: repeat(3, 66px); gap: 6px; }
+	.tv-dpad-center { grid-template-columns: repeat(3, 66px); grid-template-rows: repeat(3, 66px); gap: 8px; }
 	.tv-dpad-btn { border-radius: 18px; }
 	.tv-video-url-row { grid-template-columns: 1fr; }
 	.tv-live-add { grid-template-columns: 1fr; }

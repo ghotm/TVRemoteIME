@@ -146,6 +146,15 @@
         xhr.send(fd);
       }
 
+      function clearCache() {
+        ElementPlus.ElMessageBox.confirm('确定要清除网页上传的临时文件吗？此操作不可恢复。', '清除传送缓存', { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' })
+          .then(function () {
+            return api.post('/clearCache', null);
+          }).then(function (d) {
+            if (d !== null) { api.toast.ok('已清除传送缓存'); load(path.value); loadDisk(); }
+          }).catch(function () {});
+      }
+
       onMounted(function () { load(''); loadDisk(); });
 
       return {
@@ -155,7 +164,7 @@
         load: load, loadDisk: loadDisk, enter: enter, goUp: goUp, toggle: toggle,
         isSelected: isSelected, clearSelected: clearSelected, doAction: doAction,
         installApks: installApks, play: play, downloadUrl: downloadUrl,
-        chooseUpload: chooseUpload, onUploadChange: onUploadChange
+        chooseUpload: chooseUpload, onUploadChange: onUploadChange, clearCache: clearCache
       };
     },
     template:
@@ -164,6 +173,7 @@
       '    <template #right>' +
       '      <tv-pill v-if="disk" tone="neutral" icon="Coin">{{ \'可用 \' + $formatSize(disk.availableBytes) + \' / 共 \' + $formatSize(disk.totalBytes) }}</tv-pill>' +
       '      <tv-action-btn label="进入当前文件夹" icon="Upload" @click="chooseUpload"/>' +
+      '      <tv-action-btn label="清除传送缓存" icon="Delete" type="danger" plain @click="clearCache"/>' +
       '      <input ref="fileInput" type="file" class="tv-hidden-input" @change="onUploadChange">' +
       '    </template>' +
       '  </tv-page-head>' +

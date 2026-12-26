@@ -95,14 +95,6 @@
       function clearInput() {
         api.post('/key', { code: 'cls' }, { silent: true });
       }
-      function clearCache() {
-        ElementPlus.ElMessageBox.confirm('确定要清除所有通过网页传送的文件吗？此操作不可恢复。', '清除缓存', { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' })
-          .then(function () {
-            return api.post('/clearCache', null);
-          }).then(function (d) {
-            if (d !== null) api.toast.ok('已清除传送的文件');
-          }).catch(function () {});
-      }
 
       // 全局兜底：手指滑出按键后在别处抬起，补发 keyup
       function globalUp() { stopKeyAction(); }
@@ -119,7 +111,7 @@
 
       return {
         text: text, sending: sending, onKeyDown: onKeyDown, onKeyUp: onKeyUp, onKeyClick: onKeyClick,
-        onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput, clearCache: clearCache
+        onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput
       };
     },
     template:
@@ -160,9 +152,6 @@
       '          <tv-action-btn label="清空输入" icon="Close" @click="clearInput"/>' +
       '        </div>' +
       '        <p class="tv-hint-text">提示：文字输入需要电视上已把「小盒精灵」设为当前输入法，且光标停在输入框里。</p>' +
-      '      </tv-card>' +
-      '      <tv-card title="其他" icon="Tools">' +
-      '        <tv-action-btn label="清除传送缓存" icon="Delete" type="danger" plain @click="clearCache"/>' +
       '      </tv-card>' +
       '    </div>' +
       '  </div>' +
