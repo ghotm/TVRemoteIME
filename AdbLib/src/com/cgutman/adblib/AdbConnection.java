@@ -220,8 +220,10 @@ public class AdbConnection implements Closeable {
 								break;
 						}
 					}catch (SocketTimeoutException e){
+						// 等待 CNXN（可能正在等用户在设备上点授权弹窗）期间的读超时不是断开，
+						// 继续等待而不是退出连接线程，否则会把授权等待半途掐断。
 						if(conn.connectAttempted && !conn.connected){
-							break;
+							continue;
 						}
 					} catch (Exception e) {
 						/* The cleanup is taken care of by a combination of this thread
@@ -244,9 +246,15 @@ public class AdbConnection implements Closeable {
 		});
 	}
 
-	/** connect()/getMaxData()/open() 等待对端响应的超时（毫秒） */
-	private static final long CONNECT_TIMEOUT_MS = 5000;
+	/** open() 等流 OKAY 响应的超时（毫秒） */
 	private static final long OPEN_TIMEOUT_MS = 10000;
+	/**
+	 * 等待对端 CNXN（含首次 ADB 密钥授权弹窗等待用户点击「允许」）的超时（毫秒）。
+	 * adbd 在收到新客户端连接时可能弹出 UsbDebuggingActivity 等待用户操作，
+	 * 原 5 秒超时会在用户来不及授权前就丢弃连接，导致每次按键反复弹授权框。
+	 * 按用户要求放宽到 10 分钟，给用户充足时间完成授权。
+	 */
+	private static final long CONNECT_TIMEOUT_MS = 10 * 60 * 1000;
 
 	/**
 	 * Gets the max data size that the remote client supports.

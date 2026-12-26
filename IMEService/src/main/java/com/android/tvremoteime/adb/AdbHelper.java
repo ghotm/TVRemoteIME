@@ -283,6 +283,10 @@ public class AdbHelper {
                 return true;
             }catch(Exception e) {
                 Log.e(TAG, "adb连接失败，错误信息。" + e.toString(), e);
+                // 失败（含 connect 超时）时关闭底层 socket 并置空 connection，避免半开连接泄漏
+                if (connection != null) {
+                    try { connection.close(); } catch (Exception ignored) { }
+                }
                 connection = null;
                 return false;
             }
