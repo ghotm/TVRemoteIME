@@ -470,3 +470,11 @@ img { max-width: 100%; }
   .tv-kb-key { min-height: 38px; }
   .tv-kb-fkey { min-width: 40px; min-height: 30px; }
 }
+
+/* ---------- 虚拟键盘：组合键锁定提示条 ---------- */
+.tv-kb-modbar {
+	margin: 0 0 8px; padding: 8px 12px;
+	border: 2px solid var(--c-primary); border-radius: 10px;
+	background: var(--c-primary-soft, #E0F2FE); color: var(--c-primary-dark, #075985);
+	font-size: 16px; font-weight: 700;
+}

@@ -162,6 +162,29 @@
         npc('0', 5, 1, 1, 2), npc('.', 5, 3)
       ];
 
+      // 修饰键：Ctrl / Alt / Win 为「锁定」模式（点击后高亮，再点主键即发送组合并在发送后自动解除）；
+      // Shift 也支持锁定（可与字母/符号组合）。Caps 为大小写锁定（不发送修饰键状态）。
+      var kbCtrl = ref(false);
+      var kbAlt = ref(false);
+      var kbWin = ref(false);
+      // 哪些修饰键需要用「按住/松开」通道（当前实现用 send 的 modifier 参数统一生成报告）
+
+      function kbModifierNames() {
+        var mods = [];
+        if (kbCtrl.value) mods.push('ctrl');
+        if (kbAlt.value) mods.push('alt');
+        if (kbWin.value) mods.push('meta');
+        return mods;
+      }
+      function kbHasLocks() {
+        return kbCtrl.value || kbAlt.value || kbWin.value || kbShift.value;
+      }
+      function kbSendCombo(code, modifiers) {
+        kbEnqueue(function () {
+          return api.post('/keycombined', { code: code, modifiers: (modifiers || []).join(',') }, { silent: true });
+        });
+      }
+
       function kbKeyPress(k) {
         if (!k) return;
         if (k.kind === 'action') {
@@ -169,27 +192,65 @@
           else if (k.action === 'caps') kbCaps.value = !kbCaps.value;
           return;
         }
+        // 修饰键切换（锁定高亮，再点主键即组合）
+        if (k.kind === 'key') {
+          if (k.code === 113 || k.code === 114) { kbCtrl.value = !kbCtrl.value; return; }
+          if (k.code === 57 || k.code === 58) { kbAlt.value = !kbAlt.value; return; }
+          if (k.code === 117 || k.code === 118) { kbWin.value = !kbWin.value; return; }
+        }
+        var mods = kbModifierNames();
+        if (kbShift.value) mods.push('shift');
+        var hasMod = mods.length > 0;
         if (k.kind === 'char') {
-          var isLetter = /^[a-z]$/.test(k.b);
-          var ch;
-          if (isLetter) {
-            ch = (kbCaps.value !== kbShift.value) ? k.b.toUpperCase() : k.b;
-            if (kbShift.value) kbShift.value = false;
-          } else {
-            ch = (kbShift.value && k.s) ? k.s : k.b;
-            if (kbShift.value && k.s) kbShift.value = false;
+          if (/^[a-z]$/.test(k.b)) {
+            // 字母：基础字母键 + Shift（大写时包含 shift），大小写由 Caps XOR Shift 决定
+            var upper = (kbCaps.value ? true : false) !== kbShift.value;
+            var m = mods.slice();
+            if (upper && m.indexOf('shift') < 0) m.push('shift');
+            kbSendCombo(KB_CHAR_CODES[k.b], m);
+            kbClearLocks();
+            return;
           }
-          kbSendChar(ch);
+          // 符号：Shift 且有上档字符时发 Shift+基础键（HID/系统按 Shift 产生上档符号）
+          var m2 = mods.slice();
+          var validShift = m2.indexOf('shift') >= 0 && !!k.s;
+          if (m2.indexOf('shift') >= 0 && !k.s) m2.splice(m2.indexOf('shift'), 1);
+          if (m2.length > 0) {
+            kbSendCombo(KB_CHAR_CODES[k.b], m2);
+          } else if (KB_CHAR_CODES[validShift ? k.s : k.b] !== undefined) {
+            kbSendCombo(KB_CHAR_CODES[validShift ? k.s : k.b], []);
+          } else {
+            kbSendChar(validShift ? k.s : k.b);
+          }
+          kbClearLocks();
           return;
         }
-        if (k.kind === 'key' && k.code) kbSendCode(k.code);
+        if (k.kind === 'key' && k.code) {
+          if (hasMod) kbSendCombo(k.code, mods);
+          else kbSendCode(k.code);
+          kbClearLocks();
+        }
+      }
+      function kbClearLocks() {
+        kbShift.value = false;
+        kbCtrl.value = false; kbAlt.value = false; kbWin.value = false;
+      }
+      function kbModLabel() {
+        var parts = kbModifierNames();
+        if (kbShift.value) parts.push('shift');
+        return parts.join(' + ');
       }
       function kbKeyClass(k) {
         if (k && k.kind === 'action') {
           if (k.action === 'shift' && kbShift.value) return 'on';
           if (k.action === 'caps' && kbCaps.value) return 'on';
         }
-        if (k && k.kind === 'key' && k.code === 66) return 'npk-sm';
+        if (k && k.kind === 'key') {
+          if (k.code === 113 || k.code === 114) return kbCtrl.value ? 'on' : '';
+          if (k.code === 57 || k.code === 58) return kbAlt.value ? 'on' : '';
+          if (k.code === 117 || k.code === 118) return kbWin.value ? 'on' : '';
+          if (k.code === 66) return 'npk-sm';
+        }
         return '';
       }
       function kbGridStyle(k) {
@@ -233,6 +294,8 @@
         text: text, sending: sending, onKeyDown: onKeyDown, onKeyUp: onKeyUp, onKeyClick: onKeyClick,
         onTap: onTap, submitText: submitText, backspace: backspace, clearInput: clearInput,
         kbFuncGroups: kbFuncGroups, kbMainRows: kbMainRows, kbNavKeys: kbNavKeys, kbNumpadKeys: kbNumpadKeys,
+        kbShift: kbShift, kbCaps: kbCaps, kbCtrl: kbCtrl, kbAlt: kbAlt, kbWin: kbWin,
+        kbHasLocks: kbHasLocks, kbModLabel: kbModLabel,
         kbKeyPress: kbKeyPress, kbKeyClass: kbKeyClass, kbGridStyle: kbGridStyle
       };
     },
@@ -278,7 +341,8 @@
       '    </div>' +
       '  </div>' +
       '  <tv-card class="tv-kb-card" title="虚拟键盘" icon="Grid">' +
-      '    <p class="tv-hint-text tv-kb-tip">完整 109 键布局，点击任意按键即直接发送到电视（无需再点发送）。Shift 可切换上档字符，Caps 可锁定大写。</p>' +
+      '    <p class="tv-hint-text tv-kb-tip">完整 109 键布局，点击按键直接发送到电视。Ctrl / Alt / Win / Shift 点击后锁定高亮，再点其它键即发送组合键（如 Ctrl+C）；发送后自动解除锁定。Caps 可锁定大写。</p>' +
+      '    <div v-if="kbHasLocks()" class="tv-kb-modbar">已锁定修饰键：<b>{{ kbModLabel() }}</b> — 点击任意主键发送组合键</div>' +
       '    <div class="tv-kb-board-wrap">' +
       '      <div class="tv-kb-board">' +
       '        <div class="tv-kb-fnrow">' +

@@ -24,6 +24,7 @@ import android.view.ViewGroup;
 import com.android.tvremoteime.server.RemoteServer;
 import com.android.tvremoteime.server.RemoteServerFileManager;
 import com.android.tvremoteime.adb.AdbUtil;
+import com.android.tvremoteime.adb.HidKeyboard;
 
 import java.io.IOException;
 
@@ -359,6 +360,7 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 			mServer.stop();
 		}
 		DLNAUtils.stopDLNAService();
+		HidKeyboard.getInstance().shutdown();
 		AdbUtil.stop();
 		Environment.toastInHandler(this, getString(R.string.app_name)  + "服务已停止");
     	super.onDestroy();    	

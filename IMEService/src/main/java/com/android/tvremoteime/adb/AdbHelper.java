@@ -341,6 +341,24 @@ public class AdbHelper {
         }
     }
 
+    /**
+     * 打开一个长生命周期的 shell 流（调用方负责读写与关闭）。
+     * 用于需要持续交互的命令（如 `hid -` 虚拟 HID 键盘）。
+     * 失败返回 null。
+     */
+    public AdbStream openShellStream(String command) {
+        if (command == null) return null;
+        synchronized (connLock) {
+            try {
+                if (connection == null && !try2Connect()) return null;
+                return connection.open("shell:" + command);
+            } catch (Exception e) {
+                Log.e(TAG, "openShellStream 失败: " + command, e);
+                return null;
+            }
+        }
+    }
+
     private static AdbHelper instance = null;
     public static AdbHelper getInstance(){
         return instance;

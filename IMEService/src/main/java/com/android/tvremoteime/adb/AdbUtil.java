@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.android.tvremoteime.Environment;
 import com.android.tvremoteime.server.RemoteServer;
+import com.cgutman.adblib.AdbStream;
 
 /**
  * ADB 统一调用入口（util）。
@@ -106,6 +107,21 @@ public final class AdbUtil {
             return null;
         }
         return helper.execShell(command, timeoutMs);
+    }
+
+    /**
+     * 打开长生命周期 shell 流（调用方负责读写与关闭）。
+     * @return AdbStream；ADB 不可用或打开失败返回 null
+     */
+    public static AdbStream openShellStream(Context context, String command) {
+        if (context == null || command == null) {
+            return null;
+        }
+        AdbHelper helper = ensureStarted(context);
+        if (helper == null) {
+            return null;
+        }
+        return helper.openShellStream(command);
     }
 
     /** 停止 ADB 服务并释放连接（退出时调用） */
