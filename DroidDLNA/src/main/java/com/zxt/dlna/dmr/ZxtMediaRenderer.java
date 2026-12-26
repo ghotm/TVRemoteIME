@@ -40,6 +40,9 @@ public class ZxtMediaRenderer {
 
     private static final String TAG = "GstMediaRenderer";
 
+    // 标记 LastChange 推送线程是否继续运行，关闭投屏时置为 false 以退出死循环线程
+    private volatile boolean lastChangePushRunning = true;
+
     final protected LocalServiceBinder binder = new AnnotationLocalServiceBinder();
 
     // These are shared between all "logical" player instances of a single service
@@ -159,7 +162,7 @@ public class ZxtMediaRenderer {
             @Override
             public void run() {
                 try {
-                    while (true) {
+                    while (lastChangePushRunning) {
                         // These operations will NOT block and wait for network responses
                         avTransport.fireLastChange();
                         renderingControl.fireLastChange();
@@ -182,15 +185,22 @@ public class ZxtMediaRenderer {
     }
 
     synchronized public void stopAllMediaPlayers() {
+        // 通知后端播放器停止当前投屏；stop() 通过广播发送 Action.STOP，不会销毁外部系统播放器
         for (ZxtMediaPlayer mediaPlayer : mediaPlayers.values()) {
+            // 仅当播放器不处于空闲状态时才发送停止广播，避免无意义的重复通知
             TransportState state =
                 mediaPlayer.getCurrentTransportInfo().getCurrentTransportState();
-            if (!state.equals(TransportState.NO_MEDIA_PRESENT) ||
-                    state.equals(TransportState.STOPPED)) {
+            if (!state.equals(TransportState.NO_MEDIA_PRESENT)) {
                 Log.i(TAG, "Stopping player instance: " + mediaPlayer.getInstanceId());
-//                mediaPlayer.stop();
+                mediaPlayer.stop();
             }
         }
+    }
+
+    // 停止 LastChange 推送线程并释放播放器资源，用于关闭 DLNA 服务时清理
+    public void shutdown() {
+        lastChangePushRunning = false;
+        stopAllMediaPlayers();
     }
 
     public ServiceManager<ZxtConnectionManagerService> getConnectionManager() {

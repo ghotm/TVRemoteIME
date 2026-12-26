@@ -37,6 +37,11 @@
         api.post('/key', { code: code }, { silent: true });
       }
       function sendKeyAction(code, action) {
+        // 抬起事件必须与当前按下的键匹配，且仅在处于按下状态时发送一次
+        // （document 级捕获兜底会先于按钮抬起触发，避免重复发送 /keyup）
+        if (action === 2 && (curKeyState !== 1 || !curKey || curKey !== code)) {
+          return;
+        }
         curKey = code; curKeyState = action;
         if (action === 1) keyStart = Date.now();
         var loop = function () {

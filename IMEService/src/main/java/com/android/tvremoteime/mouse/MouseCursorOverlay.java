@@ -23,7 +23,8 @@ public class MouseCursorOverlay {
     private WindowManager windowManager;
     private View cursorView;
     private WindowManager.LayoutParams layoutParams;
-    private boolean isShowing = false;
+    // 主线程与状态查询线程均有访问，声明 volatile 保证可见性
+    private volatile boolean isShowing = false;
 
     // 光标图标的热点偏移（光标尖端相对于图标左上角的位置）
     private int hotspotX = 0;
@@ -88,10 +89,13 @@ public class MouseCursorOverlay {
         if (isShowing && cursorView != null) {
             try {
                 windowManager.removeView(cursorView);
-                isShowing = false;
                 Log.i(TAG, "Cursor overlay hidden");
             } catch (Exception e) {
+                // 移除失败也要复位状态，否则 show() 会因 isShowing=true 永远不再添加视图，光标永久不可见
                 Log.e(TAG, "Failed to hide cursor overlay", e);
+            } finally {
+                // 无论成功与否都复位状态，保证后续 show() 能重新添加视图
+                isShowing = false;
             }
         }
     }

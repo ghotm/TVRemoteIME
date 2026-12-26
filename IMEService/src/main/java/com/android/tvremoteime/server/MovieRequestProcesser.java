@@ -190,15 +190,13 @@ public class MovieRequestProcesser implements RequestProcesser {
         if (!sourcesFile.exists()) {
             ensureSeeded();
         }
-        try {
-            FileInputStream fis = new FileInputStream(sourcesFile);
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (FileInputStream fis = new FileInputStream(sourcesFile);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[4096];
             int n;
             while ((n = fis.read(buf)) != -1) {
                 bos.write(buf, 0, n);
             }
-            fis.close();
             String text = new String(bos.toByteArray(), "UTF-8");
             if (!TextUtils.isEmpty(text)) {
                 return new JSONObject(text);
@@ -208,24 +206,29 @@ public class MovieRequestProcesser implements RequestProcesser {
         return new JSONObject();
     }
 
-    /** 原子写：先写临时文件再 rename。 */
+    /** 原子写：先写临时文件再 rename（同目录 rename 覆盖旧文件）。 */
     private synchronized boolean saveSources(JSONObject data) {
         File tmp = new File(sourcesFile.getAbsolutePath() + ".tmp");
-        try {
-            FileOutputStream fos = new FileOutputStream(tmp);
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
             fos.write(data.toString().getBytes("UTF-8"));
-            fos.close();
-            if (!tmp.renameTo(sourcesFile)) {
-                tmp.delete();
-                return false;
-            }
-            return true;
+            fos.flush();
         } catch (Exception e) {
             if (Environment.needDebug) {
                 Environment.debug(IMEService.TAG, "save movie_sources failed: " + e.getMessage());
             }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
             return false;
         }
+        if (!tmp.renameTo(sourcesFile)) {
+            if (Environment.needDebug) {
+                Environment.debug(IMEService.TAG, "rename movie_sources failed");
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return false;
+        }
+        return true;
     }
 
     private JSONArray getSourcesArray(JSONObject data) {
@@ -327,16 +330,25 @@ public class MovieRequestProcesser implements RequestProcesser {
         if (TextUtils.isEmpty(napi)) {
             return error("接口地址无效");
         }
+        // ① 锁内查重（基于最新文件）
         synchronized (this) {
             JSONObject data = loadSources();
             JSONObject exist = findByApi(data, napi);
             if (exist != null) {
                 return error("该接口已存在（" + exist.optString("name", "") + "）");
             }
-            // 增强探测：{api}?ac=detail&wd=test 响应须含 list（在锁内串行执行，单用户可接受）
-            String probeErr = probeAdd(napi);
-            if (probeErr != null) {
-                return error("添加失败：" + probeErr);
+        }
+        // ② 锁外增强探测：{api}?ac=detail&wd=test 响应须含 list（最长 8s，不持锁避免阻塞源管理/轮询）
+        String probeErr = probeAdd(napi);
+        if (probeErr != null) {
+            return error("添加失败：" + probeErr);
+        }
+        // ③ 锁内二次查重（防 TOCTOU）后写入并保存
+        synchronized (this) {
+            JSONObject data = loadSources();
+            JSONObject exist = findByApi(data, napi);
+            if (exist != null) {
+                return error("该接口已存在（" + exist.optString("name", "") + "）");
             }
             try {
                 String key = uniqueKey(data, napi);
@@ -351,7 +363,9 @@ public class MovieRequestProcesser implements RequestProcesser {
                 s.put("createdAt", System.currentTimeMillis());
                 getSourcesArray(data).put(s);
                 removeFromRemovedApis(data, napi); // 重加撤销墓碑
-                saveSources(data);
+                if (!saveSources(data)) {
+                    return error("保存失败");
+                }
                 return jsonResponse(message("ok", "已添加"));
             } catch (JSONException e) {
                 return error("json_error");

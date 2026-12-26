@@ -14,6 +14,8 @@ import android.view.accessibility.AccessibilityEvent;
 
 import com.android.tvremoteime.adb.AdbHelper;
 
+import java.io.InputStream;
+
 /**
  * 辅助功能服务 - 用于模拟鼠标/触控板操作
  * 替代原来的ADB方案，更简单稳定
@@ -21,11 +23,13 @@ import com.android.tvremoteime.adb.AdbHelper;
 public class MouseAccessibilityService extends AccessibilityService {
     private static final String TAG = "MouseAccessibility";
 
-    private static MouseAccessibilityService instance;
+    // 跨线程读写（HTTP 线程 / 主线程），声明为 volatile 保证可见性
+    private static volatile MouseAccessibilityService instance;
     private MouseCursorOverlay cursorOverlay;
     private Handler mainHandler;
 
-    // 鼠标位置
+    // 鼠标位置（受 mouseLock 保护，保证并发读写的原子性）
+    private final Object mouseLock = new Object();
     private int mouseX;
     private int mouseY;
     private int screenWidth;
@@ -90,19 +94,26 @@ public class MouseAccessibilityService extends AccessibilityService {
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         DisplayMetrics metrics = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(metrics);
-        screenWidth = metrics.widthPixels;
-        screenHeight = metrics.heightPixels;
-        // 初始位置为屏幕中心
-        mouseX = screenWidth / 2;
-        mouseY = screenHeight / 2;
-Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
+        synchronized (mouseLock) {
+            screenWidth = metrics.widthPixels;
+            screenHeight = metrics.heightPixels;
+            // 初始位置为屏幕中心
+            mouseX = screenWidth / 2;
+            mouseY = screenHeight / 2;
+        }
+        int w, h;
+        synchronized (mouseLock) {
+            w = screenWidth;
+            h = screenHeight;
+        }
+        Log.i(TAG, "Screen size: " + w + "x" + h);
     }
 
     private void initCursorOverlay() {
         mainHandler.post(() -> {
             cursorOverlay = new MouseCursorOverlay(this);
             cursorOverlay.show();
-            cursorOverlay.updatePosition(mouseX, mouseY);
+            cursorOverlay.updatePosition(getMouseX(), getMouseY());
 
             // 初始化自动隐藏任务并启动计时器
             hideCursorRunnable = this::autoHideCursor;
@@ -132,7 +143,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         if (isCursorHidden && cursorOverlay != null) {
             mainHandler.post(() -> {
                 cursorOverlay.show();
-                cursorOverlay.updatePosition(mouseX, mouseY);
+                cursorOverlay.updatePosition(getMouseX(), getMouseY());
             });
             isCursorHidden = false;
         }
@@ -173,13 +184,33 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
      * @param dy Y方向移动距离
      * @return 新的鼠标位置 [x, y]
      */
+    /** 加锁读取当前鼠标 X 坐标 */
+    private int getMouseX() {
+        synchronized (mouseLock) {
+            return mouseX;
+        }
+    }
+
+    /** 加锁读取当前鼠标 Y 坐标 */
+    private int getMouseY() {
+        synchronized (mouseLock) {
+            return mouseY;
+        }
+    }
+
     public int[] moveMouse(int dx, int dy) {
-        mouseX = Math.max(0, Math.min(screenWidth - 1, mouseX + dx));
-        mouseY = Math.max(0, Math.min(screenHeight - 1, mouseY + dy));
+        final int newX;
+        final int newY;
+        synchronized (mouseLock) {
+            mouseX = Math.max(0, Math.min(screenWidth - 1, mouseX + dx));
+            mouseY = Math.max(0, Math.min(screenHeight - 1, mouseY + dy));
+            newX = mouseX;
+            newY = mouseY;
+        }
 
         mainHandler.post(() -> {
             if (cursorOverlay != null) {
-                cursorOverlay.updatePosition(mouseX, mouseY);
+                cursorOverlay.updatePosition(newX, newY);
             }
         });
 
@@ -188,7 +219,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
             resetHideTimer();
         }
 
-        return new int[]{mouseX, mouseY};
+        return new int[]{newX, newY};
     }
 
 /**
@@ -209,7 +240,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
                 Log.e(TAG, "dispatchGesture requires API 24+");
                 return false;
             }
-            return performClick(mouseX, mouseY);
+            return performClick(getMouseX(), getMouseY());
         }
     }
 
@@ -227,11 +258,17 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
             return false;
         }
 
-        int scrollAmount = dy * 50; // 放大滚动效果
-        int startY = mouseY;
-        int endY = Math.max(0, Math.min(screenHeight - 1, mouseY + scrollAmount));
+        // 使用 long 计算并钳制，避免 dy * 50 整数溢出
+        long rawAmount = (long) dy * 50L;
+        int scrollAmount = (int) Math.max(-Integer.MAX_VALUE, Math.min(Integer.MAX_VALUE, rawAmount));
 
-        return performSwipe(mouseX, startY, mouseX, endY, 200);
+        int x = getMouseX();
+        int y = getMouseY();
+        int sh = getScreenHeight();
+        int startY = y;
+        int endY = (int) Math.max(0, Math.min(sh - 1, (long) y + scrollAmount));
+
+        return performSwipe(x, startY, x, endY, 200);
     }
 
     /**
@@ -284,6 +321,80 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         return AdbHelper.getInstance();
     }
 
+    private int getScreenWidth() {
+        synchronized (mouseLock) {
+            return screenWidth;
+        }
+    }
+
+    private int getScreenHeight() {
+        synchronized (mouseLock) {
+            return screenHeight;
+        }
+    }
+
+    /**
+     * 通过 shell 执行命令并消费输出流、销毁进程，避免 FD 泄漏。
+     * 简单同步读取输出/错误流并等待短暂时间后销毁进程。
+     */
+    private void execShellCommand(String command) throws Exception {
+        final Process process = Runtime.getRuntime().exec(command);
+        // 后台线程消费输出/错误流，避免缓冲区写满阻塞子进程并防止 FD 泄漏
+        Thread outThread = new Thread(() -> drainStream(process.getInputStream()), "shell-out-drain");
+        Thread errThread = new Thread(() -> drainStream(process.getErrorStream()), "shell-err-drain");
+        outThread.setDaemon(true);
+        errThread.setDaemon(true);
+        outThread.start();
+        errThread.start();
+        try {
+            // 轮询等待命令结束，最多 2 秒（minSdk 21 兼容，无 waitFor(timeout)）
+            long deadline = System.currentTimeMillis() + 2000L;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    process.exitValue();
+                    break;
+                } catch (IllegalThreadStateException stillRunning) {
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        } finally {
+            try {
+                process.getOutputStream().close();
+            } catch (Exception ignored) { }
+            process.destroy();
+            try {
+                outThread.join(200);
+                errThread.join(200);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            try {
+                process.getInputStream().close();
+            } catch (Exception ignored) { }
+            try {
+                process.getErrorStream().close();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void drainStream(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            byte[] buf = new byte[256];
+            while (in.read(buf) != -1) {
+                // 丢弃输出，仅用于消费流
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /**
      * 通过shell命令执行点击（回退方案）
      */
@@ -305,7 +416,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         try {
             String command = String.format("input tap %d %d", x, y);
             Log.w(TAG, "Trying Runtime.exec: " + command);
-            Runtime.getRuntime().exec(command);
+            execShellCommand(command);
             Log.w(TAG, "Shell click executed at " + x + "," + y);
             return true;
         } catch (Exception e) {
@@ -367,7 +478,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         // 回退到Runtime.exec（可能没有权限）
         try {
             String command = String.format("input swipe %d %d %d %d %d", x, y, x, y, duration);
-            Runtime.getRuntime().exec(command);
+            execShellCommand(command);
             Log.d(TAG, "Shell long click executed at " + x + "," + y + " duration=" + duration);
             return true;
         } catch (Exception e) {
@@ -412,7 +523,9 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
      * 获取当前鼠标位置
      */
     public int[] getMousePosition() {
-        return new int[]{mouseX, mouseY};
+        synchronized (mouseLock) {
+            return new int[]{mouseX, mouseY};
+        }
     }
 
 /**
@@ -424,13 +537,15 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         // 重置自动隐藏计时器
         resetHideTimer();
 
+        int x = getMouseX();
+        int y = getMouseY();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return performSwipeViaShell(mouseX, mouseY, mouseX, mouseY - distance);
+            return performSwipeViaShell(x, y, x, y - distance);
         }
 
-        int startY = mouseY;
-        int endY = Math.max(0, mouseY - distance);
-        return performSwipeWithFallback(mouseX, startY, mouseX, endY, 200);
+        int startY = y;
+        int endY = Math.max(0, y - distance);
+        return performSwipeWithFallback(x, startY, x, endY, 200);
     }
 
 /**
@@ -442,13 +557,15 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         // 重置自动隐藏计时器
         resetHideTimer();
 
+        int x = getMouseX();
+        int y = getMouseY();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return performSwipeViaShell(mouseX, mouseY, mouseX, mouseY + distance);
+            return performSwipeViaShell(x, y, x, y + distance);
         }
 
-        int startY = mouseY;
-        int endY = Math.min(screenHeight - 1, mouseY + distance);
-        return performSwipeWithFallback(mouseX, startY, mouseX, endY, 200);
+        int startY = y;
+        int endY = Math.min(getScreenHeight() - 1, y + distance);
+        return performSwipeWithFallback(x, startY, x, endY, 200);
     }
 
 /**
@@ -460,10 +577,12 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         // 重置自动隐藏计时器
         resetHideTimer();
 
+        int x = getMouseX();
+        int y = getMouseY();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return performLongClickViaShell(mouseX, mouseY, duration);
+            return performLongClickViaShell(x, y, duration);
         }
-        return performLongClick(mouseX, mouseY, duration);
+        return performLongClick(x, y, duration);
     }
 
     /**
@@ -517,7 +636,7 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
         // 回退到Runtime.exec（可能没有权限）
         try {
             String command = String.format("input swipe %d %d %d %d 200", startX, startY, endX, endY);
-            Runtime.getRuntime().exec(command);
+            execShellCommand(command);
             Log.d(TAG, "Shell swipe executed from " + startX + "," + startY + " to " + endX + "," + endY);
             return true;
         } catch (Exception e) {
@@ -530,11 +649,17 @@ Log.i(TAG, "Screen size: " + screenWidth + "x" + screenHeight);
      * 重置鼠标位置到屏幕中心
      */
     public void resetMousePosition() {
-        mouseX = screenWidth / 2;
-        mouseY = screenHeight / 2;
+        final int centerX;
+        final int centerY;
+        synchronized (mouseLock) {
+            mouseX = screenWidth / 2;
+            mouseY = screenHeight / 2;
+            centerX = mouseX;
+            centerY = mouseY;
+        }
         mainHandler.post(() -> {
             if (cursorOverlay != null) {
-                cursorOverlay.updatePosition(mouseX, mouseY);
+                cursorOverlay.updatePosition(centerX, centerY);
             }
         });
     }

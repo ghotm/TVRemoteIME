@@ -4,9 +4,11 @@ import android.text.TextUtils;
 
 import java.nio.charset.Charset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 将外部直播列表（M3U / TVBox txt）转换为本项目 tv.txt 格式，并支持多源合并。
@@ -116,12 +118,29 @@ public class LiveListConverter {
         return c;
     }
 
-    /** 解析为结构化分组列表（自动识别 M3U / txt）。 */
+    /** 解析为结构化分组列表（自动识别 M3U / txt，只解码一次）。 */
     public static List<Group> parse(byte[] data, String declaredCharset) {
         String text = decode(data, declaredCharset);
         if (!text.isEmpty() && text.charAt(0) == '\uFEFF') {
             text = text.substring(1);
         }
+        return parseText(text);
+    }
+
+    /** 自动识别格式并转换：以 #EXTM3U / #EXTINF 开头按 M3U，否则按 TVBox txt。 */
+    public static Result convert(byte[] data, String declaredCharset) {
+        String text = decode(data, declaredCharset);
+        if (!text.isEmpty() && text.charAt(0) == '\uFEFF') {
+            text = text.substring(1);
+        }
+        String trimmed = text.trim();
+        boolean isM3u = trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXTINF");
+        List<Group> groups = isM3u ? parseM3u(text) : parseTxt(text);
+        return build(groups, isM3u ? "m3u" : "txt");
+    }
+
+    /** 按文本内容识别并解析（M3U 以 #EXTM3U / #EXTINF 开头，否则按 TVBox txt）。 */
+    private static List<Group> parseText(String text) {
         String trimmed = text.trim();
         if (trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXTINF")) {
             return parseM3u(text);
@@ -129,21 +148,9 @@ public class LiveListConverter {
         return parseTxt(text);
     }
 
-    /** 自动识别格式并转换：以 #EXTM3U / #EXTINF 开头按 M3U，否则按 TVBox txt。 */
-    public static Result convert(byte[] data, String declaredCharset) {
-        List<Group> groups = parse(data, declaredCharset);
-        return build(groups, detectFormat(data, declaredCharset));
-    }
-
-    private static String detectFormat(byte[] data, String declaredCharset) {
-        String text = decode(data, declaredCharset);
-        String trimmed = text.trim();
-        return (trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXTINF")) ? "m3u" : "txt";
-    }
-
     /** 合并多个已解析源为一个列表：按源分区（分组名 = `源名 | 原始分组`），同名源加 (2)/(3) 保证唯一。 */
     public static Result mergeSources(List<ParsedSource> inputs) {
-        List<String> used = new ArrayList<>();
+        Set<String> used = new HashSet<>();
         List<Group> out = new ArrayList<>();
         for (ParsedSource src : inputs) {
             String base = clean(src.name);
@@ -152,11 +159,10 @@ public class LiveListConverter {
             }
             String disp = base;
             int n = 2;
-            while (used.contains(disp)) {
+            while (!used.add(disp)) {
                 disp = base + "(" + n + ")";
                 n++;
             }
-            used.add(disp);
             for (Group g : src.groups) {
                 Group ng = new Group(disp + " | " + clean(g.name));
                 ng.channels.addAll(g.channels);

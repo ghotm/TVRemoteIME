@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.LruCache;
 
 import androidx.core.content.FileProvider;
 
@@ -464,7 +465,18 @@ public class AppPackagesHelper {
         }
         return "error:未找到系统应用入口";
     }
+    // 图标最大边长：防止自适应图标等返回超大尺寸导致 OOM（按比例等比缩放）
+    private static final int APP_ICON_MAX_SIZE = 256;
+    // 图标 PNG 字节的内存缓存，key 为包名；按条目数限制容量（约 200 个图标）
+    private static final int APP_ICON_CACHE_MAX_COUNT = 200;
+    private static LruCache<String, byte[]> sAppIconCache = new LruCache<String, byte[]>(APP_ICON_CACHE_MAX_COUNT);
+
     public static byte[] getAppIcon(String packageName, Context context){
+        if(packageName == null) return null;
+        // 优先命中内存缓存，避免重复加载 Drawable 与 PNG 重绘
+        byte[] cached = sAppIconCache.get(packageName);
+        if(cached != null) return cached;
+
         ApplicationInfo applicationInfo = getApplicationInfo(packageName, context);
         if(applicationInfo == null) return  null;
         Drawable icon = applicationInfo.loadIcon(context.getPackageManager());
@@ -473,6 +485,14 @@ public class AppPackagesHelper {
         // 统一用 Canvas 绘制到 Bitmap（兼容任意 Drawable 实现）
         int width = Math.max(icon.getIntrinsicWidth(), 1);
         int height = Math.max(icon.getIntrinsicHeight(), 1);
+        // 尺寸钳制：最大边不超过 APP_ICON_MAX_SIZE，保持原始宽高比例
+        if (width > APP_ICON_MAX_SIZE || height > APP_ICON_MAX_SIZE) {
+            float scale = Math.min(
+                    (float) APP_ICON_MAX_SIZE / (float) width,
+                    (float) APP_ICON_MAX_SIZE / (float) height);
+            width = Math.max((int) (width * scale), 1);
+            height = Math.max((int) (height * scale), 1);
+        }
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         icon.setBounds(0, 0, width, height);
@@ -480,6 +500,9 @@ public class AppPackagesHelper {
 
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, data);
-        return data.toByteArray();
+        byte[] result = data.toByteArray();
+        // 写入内存缓存，后续同一包名直接命中
+        sAppIconCache.put(packageName, result);
+        return result;
     }
 }

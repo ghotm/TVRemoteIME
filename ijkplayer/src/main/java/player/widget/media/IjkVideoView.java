@@ -63,6 +63,8 @@ import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkMediaFormat;
 
 public class IjkVideoView extends FrameLayout implements MediaController.MediaPlayerControl {
+    /** 文件数据源引用跟踪（#7）：释放播放器时同步关闭，避免 RandomAccessFile 句柄泄漏。 */
+    private IMediaDataSource mMediaDataSource = null;
     private String TAG = "IjkVideoView";
     // settable by the client
     private Uri mUri;
@@ -301,19 +303,67 @@ public class IjkVideoView extends FrameLayout implements MediaController.MediaPl
     // REMOVED: addSubtitleSource
     // REMOVED: mPendingSubtitleTracks
 
+    /**
+     * 释放文件数据源（#7）：FileMediaDataSource.close() 会把 mFile 置 null，二次 close 会 NPE，
+     * 故先置空成员再关闭，并对异常兜底；重复调用安全。
+     */
+    private void releaseMediaDataSource() {
+        IMediaDataSource dataSource = mMediaDataSource;
+        mMediaDataSource = null;
+        if (dataSource != null) {
+            try {
+                dataSource.close();
+            } catch (Exception e) {
+                Log.w(TAG, "releaseMediaDataSource failed", e);
+            }
+        }
+    }
+
+    /**
+     * 停止播放并释放播放器（#7）：先解绑显示表面（setDisplay(null)），仅在 isPlaying 时 stop，
+     * 同步释放 FileMediaDataSource；任一步异常都不阻断后续状态清理，重复调用安全。
+     */
     public void stopPlayback() {
-        if (mMediaPlayer != null) {
-            mMediaPlayer.stop();
-            mMediaPlayer.release();
+        IMediaPlayer player = mMediaPlayer;
+        if (player != null) {
             mMediaPlayer = null;
             if (mHudViewHolder != null) {
                 mHudViewHolder.setMediaPlayer(null);
             }
+            if (MediaPlayerService.getMediaPlayer() == player) {
+                // #25：该实例已交给后台播放服务：setMediaPlayer(null) 内部会 stop+release 该实例，
+                // 这里不再直接操作播放器（避免对已释放实例二次 stop/release），仅做状态清理，
+                // 同时清空静态引用，防止释放后服务持有悬垂引用
+                stopBackgroundPlay();
+            } else {
+                // #7：先解绑显示表面；仅在 isPlaying 时 stop；任一步异常都不阻断后续状态清理
+                try {
+                    player.setDisplay(null);
+                } catch (Throwable t) {
+                    Log.w(TAG, "stopPlayback setDisplay failed", t);
+                }
+                try {
+                    if (player.isPlaying()) {
+                        player.stop();
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "stopPlayback stop failed", t);
+                }
+                try {
+                    player.release();
+                } catch (Throwable t) {
+                    Log.w(TAG, "stopPlayback release failed", t);
+                }
+            }
             mCurrentState = STATE_IDLE;
             mTargetState = STATE_IDLE;
             AudioManager am = (AudioManager) mAppContext.getSystemService(Context.AUDIO_SERVICE);
-            am.abandonAudioFocus(null);
+            if (am != null) {
+                am.abandonAudioFocus(null);
+            }
         }
+        // 播放器已为空时仍兜底关闭数据源，确保重复调用 / 异常路径下不泄漏
+        releaseMediaDataSource();
     }
 
     public void resetVideoPath(String path){
@@ -327,6 +377,8 @@ public class IjkVideoView extends FrameLayout implements MediaController.MediaPl
                     (TextUtils.isEmpty(scheme) || scheme.equalsIgnoreCase("file"))) {
                 // file:// 直链需取真实路径（#1）：mUri.toString() 会带 file:// 前缀导致文件打开失败
                 IMediaDataSource dataSource = new FileMediaDataSource(new File(mUri.getPath()));
+                // 跟踪数据源引用（#7）：释放播放器时同步关闭，避免 RandomAccessFile 句柄泄漏
+                mMediaDataSource = dataSource;
                 mMediaPlayer.setDataSource(dataSource);
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH) {
                 mMediaPlayer.setDataSource(mAppContext, mUri, mHeaders);
@@ -387,6 +439,8 @@ public class IjkVideoView extends FrameLayout implements MediaController.MediaPl
                     (TextUtils.isEmpty(scheme) || scheme.equalsIgnoreCase("file"))) {
                 // file:// 直链需取真实路径（#1）：mUri.toString() 会带 file:// 前缀导致文件打开失败
                 IMediaDataSource dataSource = new FileMediaDataSource(new File(mUri.getPath()));
+                // 跟踪数据源引用（#7）：释放播放器时同步关闭，避免 RandomAccessFile 句柄泄漏
+                mMediaDataSource = dataSource;
                 mMediaPlayer.setDataSource(dataSource);
             }  else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH) {
                 mMediaPlayer.setDataSource(mAppContext, mUri, mHeaders);
@@ -775,18 +829,41 @@ public class IjkVideoView extends FrameLayout implements MediaController.MediaPl
      * release the media player in any state
      */
     public void release(boolean cleartargetstate) {
-        if (mMediaPlayer != null) {
-            mMediaPlayer.reset();
-            mMediaPlayer.release();
+        IMediaPlayer player = mMediaPlayer;
+        if (player != null) {
             mMediaPlayer = null;
+            if (mHudViewHolder != null) {
+                mHudViewHolder.setMediaPlayer(null);
+            }
+            if (MediaPlayerService.getMediaPlayer() == player) {
+                // #25：该实例已被 enterBackground 交给后台播放服务：setMediaPlayer(null) 内部会
+                // stop+release 该实例，这里不再直接 reset/release（避免对已释放实例二次操作），
+                // 仅清空静态引用防止释放后服务持有悬垂引用（MediaPlayerService.sMediaPlayer）
+                stopBackgroundPlay();
+            } else {
+                try {
+                    player.reset();
+                } catch (Throwable t) {
+                    Log.w(TAG, "release reset failed", t);
+                }
+                try {
+                    player.release();
+                } catch (Throwable t) {
+                    Log.w(TAG, "release failed", t);
+                }
+            }
             // REMOVED: mPendingSubtitleTracks.clear();
             mCurrentState = STATE_IDLE;
             if (cleartargetstate) {
                 mTargetState = STATE_IDLE;
             }
             AudioManager am = (AudioManager) mAppContext.getSystemService(Context.AUDIO_SERVICE);
-            am.abandonAudioFocus(null);
+            if (am != null) {
+                am.abandonAudioFocus(null);
+            }
         }
+        // #7：释放 FileMediaDataSource（若存在），重复调用安全
+        releaseMediaDataSource();
     }
 
     @Override
@@ -1043,8 +1120,11 @@ public class IjkVideoView extends FrameLayout implements MediaController.MediaPl
     // Extend: Player
     //-------------------------
     public int togglePlayer() {
-        if (mMediaPlayer != null)
+        if (mMediaPlayer != null) {
+            // #7：切换播放器内核时同步释放文件数据源，避免 RandomAccessFile 句柄泄漏
+            releaseMediaDataSource();
             mMediaPlayer.release();
+        }
 
         if (mRenderView != null)
             mRenderView.getView().invalidate();

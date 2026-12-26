@@ -453,6 +453,10 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
             finish();
             return;
         }
+        // #10 说明：此处刻意不回写 DownloadTask.currentPlayMediaIndex——该字段为 private、无同步 API，
+        // changePlayItem(int) 仅映射「种子内子文件索引」，与 Web 剧集索引不是同一坐标系，跨场景调用
+        // 会误切种子子文件；本方法按设计直链切换、不经迅雷下载任务，DownloadTask 保留首集任务状态，
+        // 由 onDestroy → stopTask() 统一停止并清理，故无需同步（原任务清单中「否则跳过并说明」适用）。
         mVideoIndex = index;
         mVideoPath = url;
         if (mEpisodeNames != null && index < mEpisodeNames.length && !TextUtils.isEmpty(mEpisodeNames[index])) {

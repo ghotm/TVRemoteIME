@@ -23,7 +23,8 @@ import java.util.zip.GZIPInputStream;
  * - 手动跟随重定向（含 http→https 跨协议、相对地址解析），每跳重新做 SSRF 校验；
  * - gzip 解压；
  * - 中文 IDN 域名归一化；
- * - 仅允许 http/https，并阻断私网/环回/链路本地地址（SSRF 基础防护）；
+ * - 仅允许 http/https，并阻断私网/环回/链路本地/组播/IPv6 ULA（fc00::/7）/
+ *   IPv4 映射 IPv6（::ffff:a.b.c.d）/CGNAT（100.64.0.0/10）地址（SSRF 基础防护）；
  * - 不使用全局 trust-all（HTTPSTrustManager），避免扩大 MITM 面。
  */
 public class HttpFetcher {
@@ -111,7 +112,8 @@ public class HttpFetcher {
                 if (is == null) {
                     throw new IOException("HTTP " + code + " (no body) at " + current);
                 }
-                if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+                String contentEncoding = conn.getContentEncoding();
+                if (isGzipEncoding(contentEncoding)) {
                     is = new GZIPInputStream(is);
                 }
                 byte[] bytes = readLimited(is, maxBytes);
@@ -124,6 +126,32 @@ public class HttpFetcher {
             }
         }
         throw new IOException("Too many redirects");
+    }
+
+    /**
+     * 判断 Content-Encoding 是否声明 gzip。
+     * 大小写不敏感，按逗号拆分为多个编码 token，忽略空白、参数（;q=...）及 "x-gzip" 别名，
+     * 例如 "GZip"、" gzip "、"gzip; level=9"、"br, gzip" 均识别为 gzip。
+     */
+    private static boolean isGzipEncoding(String contentEncoding) {
+        if (TextUtils.isEmpty(contentEncoding)) {
+            return false;
+        }
+        String[] parts = contentEncoding.split(",");
+        for (String part : parts) {
+            if (part == null) {
+                continue;
+            }
+            String token = part.trim();
+            int semi = token.indexOf(';');
+            if (semi >= 0) {
+                token = token.substring(0, semi).trim();
+            }
+            if ("gzip".equalsIgnoreCase(token) || "x-gzip".equalsIgnoreCase(token)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static byte[] readLimited(InputStream is, long maxBytes) throws IOException {
@@ -169,7 +197,10 @@ public class HttpFetcher {
         return true;
     }
 
-    /** SSRF 基础防护：仅 http/https，解析后阻断私网/环回/链路本地地址。 */
+    /**
+     * SSRF 基础防护：仅 http/https，解析后阻断私网/环回/链路本地/组播
+     * 及 IPv6 ULA（fc00::/7）、IPv4 映射 IPv6（::ffff:a.b.c.d）、CGNAT（100.64.0.0/10）。
+     */
     private static void checkPublicUrl(String urlString) throws IOException {
         URL u;
         try {
@@ -188,17 +219,70 @@ public class HttpFetcher {
         try {
             InetAddress[] addrs = InetAddress.getAllByName(host);
             for (InetAddress a : addrs) {
-                if (a.isAnyLocalAddress() || a.isLoopbackAddress()
-                        || a.isLinkLocalAddress() || a.isSiteLocalAddress()) {
+                if (isNonPublicAddress(a)) {
                     throw new IOException("Blocked non-public address: " + host + " -> " + a.getHostAddress());
                 }
             }
+        } catch (java.net.UnknownHostException e) {
+            throw e;
         } catch (IOException e) {
-            if (e instanceof java.net.UnknownHostException) {
-                throw e;
-            }
-            throw new IOException("Resolve failed for " + host + ": " + e.getMessage(), e);
+            // 保留 SSRF 阻断消息前缀，便于调用方（LiveRequestProcesser）按 "Blocked non-public address" 分档
+            throw e;
         }
+    }
+
+    /**
+     * 判断地址是否属于不允许访问的非公网范围。
+     * 注意：Blocked 异常必须在 try 外抛出（见 checkPublicUrl 调用处），
+     * 否则会被 catch(IOException) 包成 "Resolve failed for ..." 导致调用方无法识别前缀。
+     */
+    private static boolean isNonPublicAddress(InetAddress a) {
+        if (a == null) {
+            return true;
+        }
+        // 基础范围：任意本地（0.0.0.0/::）、环回（127/8、::1）、链路本地（169.254/16、fe80::/10）、
+        // 站点本地（IPv4 10/8、172.16/12、192.168/16；IPv6 已废弃的 fec0::/10），以及组播（224/4、ff00::/8）
+        if (a.isAnyLocalAddress() || a.isLoopbackAddress()
+                || a.isLinkLocalAddress() || a.isSiteLocalAddress()
+                || a.isMulticastAddress()) {
+            return true;
+        }
+        byte[] b = a.getAddress();
+        if (b == null || b.length == 0) {
+            return true;
+        }
+        if (b.length == 4) {
+            // CGNAT 100.64.0.0/10：首字节必须为 100，次字节高 2 位为 01（即 100.64..100.127）。
+            // 注意不能只按首字节高 2 位匹配（那会误伤 64..127 整段公网 IP）。
+            return b[0] == 100 && (b[1] & 0xC0) == 0x40;
+        }
+        if (b.length == 16) {
+            // IPv6 唯一本地地址 ULA fc00::/7：首字节高 7 位为 1111110
+            if ((b[0] & 0xFE) == 0xFC) {
+                return true;
+            }
+            // IPv4 映射 IPv6（::ffff:a.b.c.d）及 IPv4 兼容 IPv6（::a.b.c.d）：
+            // 其余高字节全 0（映射形式 b[10]=b[11]=0xFF，兼容形式 b[10]=b[11]=0x00）
+            boolean prefixIsZero = true;
+            for (int i = 0; i < 10; i++) {
+                if (b[i] != 0) {
+                    prefixIsZero = false;
+                    break;
+                }
+            }
+            if (prefixIsZero && ((b[10] == (byte) 0xFF && b[11] == (byte) 0xFF)
+                    || (b[10] == 0 && b[11] == 0))) {
+                // 提取内嵌 IPv4，递归按 IPv4 规则判断（覆盖 127/8、10/8、169.254/16、100.64/10 等）
+                try {
+                    byte[] v4 = new byte[] { b[12], b[13], b[14], b[15] };
+                    return isNonPublicAddress(InetAddress.getByAddress(v4));
+                } catch (java.net.UnknownHostException e) {
+                    // 4 字节地址不会抛异常，保守视为非公网
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 解析响应声明字符集；未声明或非法返回 null。 */

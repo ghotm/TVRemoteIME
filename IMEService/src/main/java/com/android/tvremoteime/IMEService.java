@@ -60,13 +60,16 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 	// BUG4 兜底：keydown 后若长时间未收到 keyup，自动补发 ACTION_UP，避免系统持续长按
 	// 时长需大于前端 5 秒熔断，作为最终保险
 	private static final long KEY_AUTO_UP_DELAY = 6000;
-	private int lastKeyDownCode = -1;
-	private long lastKeyDownTime = 0;
+	private volatile int lastKeyDownCode = -1;
+	private volatile long lastKeyDownTime = 0;
+	// 记录最近一次 KEY_ACTION_DOWN 实际走的是哪条通道：true=ADB（shell:input keyevent 自带 down+up），
+	// false=IME（sendKeyEvent 只发了 DOWN，需要配对 UP）。供 UP 阶段判断是否需要再发 IME 事件。
+	private volatile boolean lastKeyDownSentViaAdb = false;
 	private final Runnable keyAutoUpRunnable = new Runnable() {
 		@Override
 		public void run() {
 			int kc = lastKeyDownCode;
-			if (kc != -1 && SystemClock.uptimeMillis() - lastKeyDownTime >= KEY_AUTO_UP_DELAY) {
+			if (kc != -1 && !lastKeyDownSentViaAdb && SystemClock.uptimeMillis() - lastKeyDownTime >= KEY_AUTO_UP_DELAY) {
 				InputConnection ic = getCurrentInputConnection();
 				if (ic != null) {
 					long t = SystemClock.uptimeMillis();
@@ -101,6 +104,7 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 		}
     	mInputView = (ViewGroup)getLayoutInflater().inflate(R.layout.keyboard, null);
 
+		// 每次重建键盘视图都固定为「大写」初始状态，避免重复触发 toggle 造成大小写翻转
 		capsOn = true;
 		btnCaps = mInputView.findViewById(R.id.btnCaps);
 		qweLine = mInputView.findViewById(R.id.qweLine);
@@ -119,7 +123,8 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 		mInputView.findViewById(R.id.btnHelp).setOnClickListener(this);
 		mInputView.findViewById(R.id.btnClose).setOnClickListener(this);
 
-		toggleCapsState(true);
+		// 显式按初始状态刷新大小写按钮与字母，不再用 toggle 反转状态
+		applyCapsState();
 
         return mInputView;
     }
@@ -219,6 +224,11 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 							if(kc != KeyEvent.KEYCODE_UNKNOWN){
 								if(mInputView != null && KeyEventUtils.isKeyboardFocusEvent(kc) && mInputView.isShown()){
 									if(keyAction == KEY_ACTION_PRESSED || keyAction == KEY_ACTION_DOWN) {
+										// 键盘焦点事件在本地处理（或回退 sendKeyCode 一次性 down+up），不参与 IME DOWN/UP 配对，
+										// 因此清空配对状态并取消兜底，避免后续 UP 误发 IME 事件
+										lastKeyDownCode = -1;
+										lastKeyDownSentViaAdb = false;
+										handler.removeCallbacks(keyAutoUpRunnable);
 										handler.post(new Runnable() {
 											@Override
 											public void run() {
@@ -237,24 +247,38 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 											if(!isSendToAdbService(kc)) sendKeyCode(kc);
 											break;
 										case KEY_ACTION_DOWN:
-											if(!isSendToAdbService(kc) && ic != null) {
-												ic.sendKeyEvent(new KeyEvent(eventTime, eventTime,
-														KeyEvent.ACTION_DOWN, kc, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-														KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
-												// 记录按键并启动超时兜底：防止前端 touchend 丢失导致 DOWN 后永远没有 UP
+											if(isSendToAdbService(kc)) {
+												// ADB 通道：shell:input keyevent N 自带 down+up，记录来源通道，
+												// 后续 UP 不再补发 IME 事件，保证一次 DOWN 只触发一次、UP 不重复
 												lastKeyDownCode = kc;
 												lastKeyDownTime = SystemClock.uptimeMillis();
+												lastKeyDownSentViaAdb = true;
 												handler.removeCallbacks(keyAutoUpRunnable);
-												handler.postDelayed(keyAutoUpRunnable, KEY_AUTO_UP_DELAY);
+											} else {
+												lastKeyDownSentViaAdb = false;
+												if(ic != null) {
+													ic.sendKeyEvent(new KeyEvent(eventTime, eventTime,
+															KeyEvent.ACTION_DOWN, kc, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+															KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
+													// 记录按键并启动超时兜底：防止前端 touchend 丢失导致 DOWN 后永远没有 UP
+													lastKeyDownCode = kc;
+													lastKeyDownTime = SystemClock.uptimeMillis();
+													handler.removeCallbacks(keyAutoUpRunnable);
+													handler.postDelayed(keyAutoUpRunnable, KEY_AUTO_UP_DELAY);
+												}
 											}
 											break;
 										case KEY_ACTION_UP:
-											if(ic != null) {
+											// 收到 UP，无条件取消超时兜底
+											handler.removeCallbacks(keyAutoUpRunnable);
+											if(lastKeyDownSentViaAdb) {
+												// 该按键 DOWN 走 ADB 通道时已自带 down+up，UP 不再向 IME 发送且不重复
+												lastKeyDownSentViaAdb = false;
+											} else if(ic != null) {
 												ic.sendKeyEvent(new KeyEvent(eventTime, eventTime,
 													KeyEvent.ACTION_UP, kc, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
 													KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
 											}
-											// 收到 UP，取消超时兜底
 											lastKeyDownCode = -1;
 											break;
 									}
@@ -500,6 +524,14 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 	private void toggleCapsState(boolean resetCapsButtonState){
 		capsOn = !capsOn;
 		if(resetCapsButtonState)
+			btnCaps.setBackgroundResource(capsOn ? R.drawable.key_special_on : R.drawable.key_special_off);
+		resetButtonChar(qweLine);
+		resetButtonChar(asdLine);
+		resetButtonChar(zxcLine);
+	}
+	// 按当前 capsOn 状态显式刷新大小写按钮与字母，不改变 capsOn 值
+	private void applyCapsState(){
+		if(btnCaps != null)
 			btnCaps.setBackgroundResource(capsOn ? R.drawable.key_special_on : R.drawable.key_special_off);
 		resetButtonChar(qweLine);
 		resetButtonChar(asdLine);

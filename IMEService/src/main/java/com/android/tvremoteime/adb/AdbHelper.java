@@ -73,6 +73,10 @@ public class AdbHelper {
             } catch (InterruptedException e) {
             }
         }
+        // #13: stop() 后清空队列，避免重新 init 后继续发送旧积压命令
+        synchronized (sendDataDeque) {
+            sendDataDeque.clear();
+        }
     }
 
 
@@ -245,8 +249,8 @@ public class AdbHelper {
     }
 
     public void sendData(Object data){
-        sendDataDeque.push(data);
         synchronized (sendDataDeque) {
+            sendDataDeque.push(data);
             sendDataDeque.notifyAll();
         }
     }

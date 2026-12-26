@@ -20,9 +20,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -63,6 +65,10 @@ public class LiveRequestProcesser implements RequestProcesser {
     private static final long ADD_SOURCE_PROBE_MAX_BYTES = 2L * 1024 * 1024; // 2MB
     /** 应用/合并直播列表时的下载上限（直播列表可达数十 MB）。 */
     private static final long LIVE_LIST_MAX_BYTES = 32L * 1024 * 1024; // 32MB
+    /** 读取 tv.txt / 缓存文件的大小上限（防异常大文件导致内存峰值）。 */
+    private static final long READ_FILE_MAX_BYTES = 64L * 1024 * 1024; // 64MB
+    /** 一次合并请求最多允许的源数量（避免请求线程长时间阻塞与内存峰值）。 */
+    private static final int MERGE_MAX_SOURCES = 20;
     /** 探测因大小/超时未完成时的标记（源仍保存，前端据此提示）。 */
     private static final String VERIFY_WARNING = "未完整验证（列表较大或响应超时）";
 
@@ -385,19 +391,14 @@ public class LiveRequestProcesser implements RequestProcesser {
             o.put("lastUpdated", timestamp);
             o.put("list", list);
             File tmp = new File(sourcesCacheFile.getParentFile(), sourcesCacheFile.getName() + ".tmp");
-            FileOutputStream out = new FileOutputStream(tmp);
-            try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(o.toString().getBytes("UTF-8"));
                 out.flush();
-            } finally {
-                out.close();
             }
-            if (sourcesCacheFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                sourcesCacheFile.delete();
+            // 同目录直接 rename 原子覆盖旧文件（Android/Linux rename(2) 覆盖语义），避免先 delete 导致失败丢文件
+            if (!tmp.renameTo(sourcesCacheFile)) {
+                Log.e(TAG, "保存直播源缓存失败：重命名临时文件失败，保留临时文件 " + tmp.getName());
             }
-            //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(sourcesCacheFile);
         } catch (Exception e) {
             Log.e(TAG, "保存直播源缓存失败", e);
         }
@@ -652,16 +653,20 @@ public class LiveRequestProcesser implements RequestProcesser {
             return errorJson("请先勾选要合并的源");
         }
         String[] parts = keys.split(",");
+        if (parts.length > MERGE_MAX_SOURCES) {
+            return errorJson("一次最多合并 " + MERGE_MAX_SOURCES + " 个源");
+        }
         List<JSONObject> picked = new ArrayList<>();
         synchronized (liveSourcesLock) {
             JSONObject cache = loadSourcesCache();
             JSONArray list = cache != null ? cache.optJSONArray("list") : new JSONArray();
+            Set<String> seenKeys = new HashSet<>();
             for (String k : parts) {
-                k = k.trim();
-                if (k.isEmpty()) {
-                    continue;
+                String key = k.trim();
+                if (key.isEmpty() || !seenKeys.add(key)) {
+                    continue; // 空 key 或重复勾选跳过，避免同一源重复下载合并
                 }
-                JSONObject it = findSourceByKey(list, k);
+                JSONObject it = findSourceByKey(list, key);
                 if (it != null) {
                     picked.add(it);
                 }
@@ -790,20 +795,15 @@ public class LiveRequestProcesser implements RequestProcesser {
 
     // ------------------------------------------------------------ 文件工具
 
+    /** 原子写：写临时文件后同目录 rename 直接覆盖（Android/Linux rename(2) 覆盖语义），失败则保留临时文件并抛错。 */
     private void writeAtomic(File target, String text) throws IOException {
         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
-        FileOutputStream out = new FileOutputStream(tmp);
-        try {
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(text.getBytes("UTF-8"));
             out.flush();
-        } finally {
-            out.close();
-        }
-        if (target.exists() && !target.delete()) {
-            throw new IOException("无法覆盖目标文件: " + target.getName());
         }
         if (!tmp.renameTo(target)) {
-            throw new IOException("重命名临时文件失败");
+            throw new IOException("重命名临时文件失败: " + tmp.getName());
         }
     }
 
@@ -832,18 +832,21 @@ public class LiveRequestProcesser implements RequestProcesser {
         }
     }
 
+    /** 读取文件为 UTF-8 字符串（限制最大 64MB，超出记日志并抛 IOException 保护内存）。 */
     private String readFileAsString(File f) throws IOException {
-        FileInputStream in = new FileInputStream(f);
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        long len = f.length();
+        if (len > READ_FILE_MAX_BYTES) {
+            Log.e(TAG, "文件过大，拒绝读取: " + f.getName() + " (" + len + " 字节)");
+            throw new IOException("文件过大: " + f.getName() + " (" + len + " 字节)");
+        }
+        try (FileInputStream in = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) != -1) {
                 bos.write(buf, 0, n);
             }
             return new String(bos.toByteArray(), "UTF-8");
-        } finally {
-            in.close();
         }
     }
 

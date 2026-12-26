@@ -30,17 +30,15 @@ public class TVRequestProcesser implements RequestProcesser {
 
     private void initTVData(){
         if(!tvFile.exists()){
-            try {
-                InputStream ins = context.getResources().openRawResource(R.raw.tv);
-                FileOutputStream out = new FileOutputStream(tvFile);
+            try (InputStream ins = context.getResources().openRawResource(R.raw.tv);
+                 FileOutputStream out = new FileOutputStream(tvFile)) {
                 byte[] b = new byte[1024];
-                int n = 0;
+                int n;
                 while ((n = ins.read(b)) != -1) {
                     out.write(b, 0, n);
                 }
-                ins.close();
-                out.close();
             }catch (Exception e) {
+                Log.e(IMEService.TAG, "initTVData 复制内置 tv.txt 失败", e);
             }
         }
     }
@@ -54,19 +52,28 @@ public class TVRequestProcesser implements RequestProcesser {
     public NanoHTTPD.Response doResponse(NanoHTTPD.IHTTPSession session, String fileName, Map<String, String> params, Map<String, String> files) {
         //if(!tvFile.exists()) return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "");
         if(session.getMethod() == NanoHTTPD.Method.POST){
-            //edit
+            // edit：先写同目录临时文件，再 rename 原子覆盖（Android/Linux 同目录 rename 覆盖语义）；
+            // 失败时保留旧文件并返回 fail，异常路径不关流的问题由 try-with-resources 解决
             String text = params.get("text");
             synchronized (RemoteServerFileManager.tvFileLock) {
-                try {
-                    OutputStreamWriter out = new OutputStreamWriter(new FileOutputStream(tvFile), "utf-8");
+                File tmp = new File(RemoteServerFileManager.baseDir, tvFile.getName() + ".tmp");
+                try (OutputStreamWriter out = new OutputStreamWriter(new FileOutputStream(tmp), "utf-8")) {
                     out.write(text == null ? "" : text);
-                    out.close();
-                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "ok");
-                }catch (IOException e) {
-                    Log.e(IMEService.TAG, "POST /tv.txt", e);
+                    out.flush();
+                } catch (IOException e) {
+                    Log.e(IMEService.TAG, "POST /tv.txt 写临时文件失败", e);
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "fail");
                 }
+                if (!tmp.renameTo(tvFile)) {
+                    Log.e(IMEService.TAG, "POST /tv.txt 重命名临时文件失败，保留旧文件");
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "fail");
+                }
+                return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "ok");
             }
-            return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "fail");
         }else{
             synchronized (RemoteServerFileManager.tvFileLock) {
                 try {

@@ -37,10 +37,17 @@ public class MainActivity extends Activity implements View.OnClickListener {
     private TextView accessibilityStatusView;
     private Button accessibilityButton;
 
+    // 通过 ADB 自动启用无障碍服务后的轮询参数：最多 20 次 × 800ms ≈ 16 秒（RSA 授权弹窗可能耗时更久）
+    private static final long ACCESSIBILITY_POLL_INTERVAL_MS = 800L;
+    private static final int ACCESSIBILITY_POLL_MAX_ATTEMPTS = 20;
+    private Handler accessibilityPollHandler;
+    private boolean accessibilityPolling = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        accessibilityPollHandler = new Handler(Looper.getMainLooper());
 
         qrCodeImage = this.findViewById(R.id.ivQRCode);
         addressView = this.findViewById(R.id.tvAddress);
@@ -165,17 +172,7 @@ public class MainActivity extends Activity implements View.OnClickListener {
             // 3. 自举方案：本机未提供无障碍设置入口（如 TCL 定制电视），尝试通过内置 ADB 客户端自动启用（需电视已开启网络调试）
             if (enableAccessibilityByAdb()) {
                 Environment.toast(getApplicationContext(), "正在通过 ADB 自动启用触控服务…");
-                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        updateAccessibilityStatus();
-                        if (MouseAccessibilityService.isServiceEnabled()) {
-                            Environment.toast(getApplicationContext(), "触控服务已启用");
-                        } else {
-                            Environment.toast(getApplicationContext(), "自动启用未生效，请确认电视已开启网络调试，或用 ADB 命令手动启用");
-                        }
-                    }
-                }, 3000);
+                startAccessibilityEnablePolling();
                 return;
             }
             // 4. 兜底提示：给出 ADB 手动开启命令
@@ -185,6 +182,53 @@ public class MainActivity extends Activity implements View.OnClickListener {
         } catch (Exception e) {
             Environment.toast(getApplicationContext(), "无法打开辅助功能设置，请手动前往：设置 → 辅助功能");
         }
+    }
+
+    /**
+     * 启动无障碍启用状态轮询（主线程 Handler 延迟检查，不阻塞 UI 线程）。
+     * 最多等待约 16 秒，成功即提前返回；超时提示用户手动确认。
+     */
+    private void startAccessibilityEnablePolling() {
+        if (accessibilityPollHandler == null) {
+            accessibilityPollHandler = new Handler(Looper.getMainLooper());
+        }
+        accessibilityPollHandler.removeCallbacksAndMessages(null);
+        accessibilityPolling = true;
+        scheduleAccessibilityPoll(1);
+    }
+
+    private void scheduleAccessibilityPoll(final int attempt) {
+        if (!accessibilityPolling || accessibilityPollHandler == null) {
+            return;
+        }
+        accessibilityPollHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!accessibilityPolling) {
+                    return;
+                }
+                if (isAccessibilityServiceEnabled()) {
+                    accessibilityPolling = false;
+                    updateAccessibilityStatus();
+                    Environment.toast(getApplicationContext(), "触控服务已启用");
+                } else if (attempt >= ACCESSIBILITY_POLL_MAX_ATTEMPTS) {
+                    accessibilityPolling = false;
+                    updateAccessibilityStatus();
+                    Environment.toast(getApplicationContext(), "自动启用未生效，请确认电视已开启网络调试，或用 ADB 命令手动启用");
+                } else {
+                    scheduleAccessibilityPoll(attempt + 1);
+                }
+            }
+        }, ACCESSIBILITY_POLL_INTERVAL_MS);
+    }
+
+    @Override
+    protected void onDestroy() {
+        accessibilityPolling = false;
+        if (accessibilityPollHandler != null) {
+            accessibilityPollHandler.removeCallbacksAndMessages(null);
+        }
+        super.onDestroy();
     }
 
     /**
