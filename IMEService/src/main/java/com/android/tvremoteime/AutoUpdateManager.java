@@ -111,8 +111,12 @@ public class AutoUpdateManager {
      * 校验更新 APK 签名通过后发起安装；签名缺失或与当前应用不一致则拒绝安装。
      */
     private void installUpdateApk(){
-        if(!isUpdateApkSignatureValid(this.localFile)){
-            Log.w(TAG, "installUpdateApk: update APK signature missing or mismatch, install refused. file=" + this.localFile.getAbsolutePath());
+        if(this.localFile == null || !isUpdateApkSignatureValid(this.localFile)){
+            Log.w(TAG, "installUpdateApk: update APK signature missing or mismatch, install refused.");
+            // 给用户明确反馈，避免点击「马上更新」后无任何反应
+            if (context != null) {
+                Environment.toastInHandler(context, "更新包签名校验失败，已取消安装");
+            }
             return;
         }
         AppPackagesHelper.installPackage(this.localFile, context);

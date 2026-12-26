@@ -79,6 +79,8 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     private volatile String[] mEpisodeNames = null;
     /** 当前集是否发生播放错误：防止错误被 onCompletion 误当作「播完」而自动跳下一集。 */
     private boolean mPlaybackErrored = false;
+    /** MESSAGE_RESTART_PLAY 空地址时的有限重试计数（避免永久 loading 无法退出）。 */
+    private int mRestartEmptyRetry = 0;
 
     protected IjkVideoView mVideoView;
     private TableLayout mHudView;
@@ -497,7 +499,7 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
         // 返回 false 后，IjkVideoView.onError 仅在 getWindowToken()!=null 时弹 Toast 并回调
         // onCompletion；窗口 token 为空时两者都不做，界面会卡在 loading/错误态（#11）。
         // 此处自行结束 Activity，确保不会卡死（post 到主线程，避免在错误回调栈内直接 finish）。
-        if (getWindowToken() == null) {
+        if (mVideoView != null && mVideoView.getWindowToken() == null) {
             handler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -1012,11 +1014,21 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
                     $.id(R.id.app_video_loading).visible();
                     String uri = xlDownloadManager.taskInstance().getPlayUrl();
                     if(TextUtils.isEmpty(uri)) {
-                        // 空保护（#4）：uri 为空时不 finish，直接返回，避免连播切换集数期间
-                        // 被残留的旧消息误判为「无播放地址」而退出播放
-                        Log.w(TAG, "MESSAGE_RESTART_PLAY: play url is empty, skip restart.");
+                        // 空保护（#4）：uri 为空时短暂重试（避免连播切换残留消息误退出），
+                        // 重试几次仍无地址则提示退出，避免永久 loading（审核 M1）
+                        if (mRestartEmptyRetry < 3) {
+                            mRestartEmptyRetry++;
+                            Log.w(TAG, "MESSAGE_RESTART_PLAY: play url is empty, retry " + mRestartEmptyRetry + "/3.");
+                            sendEmptyMessageDelayed(MESSAGE_RESTART_PLAY, 1000);
+                            return;
+                        }
+                        mRestartEmptyRetry = 0;
+                        Log.w(TAG, "MESSAGE_RESTART_PLAY: play url is empty after retries, finish.");
+                        Toast.makeText(XLVideoPlayActivity.this, "没有播放资源地址，退出播放任务。", Toast.LENGTH_LONG).show();
+                        finish();
                         return;
                     }
+                    mRestartEmptyRetry = 0;
                     setVideoPath(uri);
                     seekTo(0);
                     Log.d(TAG, "playing url = " + uri);
@@ -1035,7 +1047,9 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     @Override
     protected void onPause() {
         super.onPause();
-        if (mVideoView.isPlaying()) {
+        // #12：在暂停之前记录是否正在播放（onStop 时播放器已被 pause，isPlaying 恒为 false）
+        wasPlaying = mVideoView != null && mVideoView.isPlaying();
+        if (wasPlaying) {
             getCurrentPosition();
             pause();
         }
@@ -1062,9 +1076,9 @@ public class XLVideoPlayActivity extends Activity implements IMediaPlayer.OnPrep
     @Override
     protected void onStop() {
         super.onStop();
-        // 记录切后台前是否在播放（#12），保留当前位置（不再清零 currentPosition）
-        wasPlaying = mVideoView != null && mVideoView.isPlaying();
-        if (wasPlaying) {
+        // 兜底：若未经过 onPause 记录（极端路径），此处补充记录
+        if (!wasPlaying && mVideoView != null && mVideoView.isPlaying()) {
+            wasPlaying = true;
             getCurrentPosition();
             pause();
         }
