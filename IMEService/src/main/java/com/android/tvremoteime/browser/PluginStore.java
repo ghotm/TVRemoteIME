@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
@@ -47,6 +48,10 @@ public class PluginStore {
     private static final long MAX_ZIP_TOTAL = 20L * 1024 * 1024;
     private static final long MAX_ZIP_SINGLE = 5L * 1024 * 1024;
     private static final long MAX_ZIP_ENTRIES = 500;
+    /** 内核支持的当前插件 API 版本（口径与设计文档 7.4 一致）。 */
+    public static final int KERNEL_API_VERSION = 1;
+    /** 内核程序版本（与 apiVersion 独立，随发布递增，用于 minKernel 约束）。 */
+    public static final int KERNEL_VERSION = 1;
     private static final Set<String> CAPABILITIES = new HashSet<>(Arrays.asList(
             "ok", "play", "pause", "togglePlay", "seek", "next", "prev",
             "fullscreen", "pickVideo", "episodes", "playEpisode", "onPageLoaded"));
@@ -488,6 +493,40 @@ public class PluginStore {
 
     // ------------------------------------------------------------ 插件清单校验
 
+    /** apiVersion 是否被当前内核支持（当前版本 + N-1）。 */
+    public static boolean isApiCompatible(int apiVersion) {
+        return apiVersion >= Math.max(1, KERNEL_API_VERSION - 1) && apiVersion <= KERNEL_API_VERSION;
+    }
+
+    /** 更新/安装后写入版本元数据；minUserdataVersion 变化且已有用户数据时标记需提示重置。 */
+    private void applyManifestMeta(JSONObject stateEntry, JSONObject manifest, String id, boolean isUpdate) {
+        try {
+            String newMin = manifest.optString("minUserdataVersion", "");
+            if (isUpdate) {
+                String oldMin = stateEntry.optString("minUserdataVersion", "");
+                if (!newMin.isEmpty() && !newMin.equals(oldMin) && getUserdataDir(id).exists()) {
+                    stateEntry.put("userDataOutdated", true);
+                }
+            }
+            stateEntry.put("minUserdataVersion", newMin);
+        } catch (JSONException ignored) { }
+    }
+
+    private static String sha256Hex(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] d = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private JSONObject validateManifest(JSONObject m, String expectedId) throws IOException {
         if (m == null) throw new IOException("插件清单为空");
         String id = m.optString("id", "");
@@ -499,6 +538,10 @@ public class PluginStore {
         if (version.isEmpty() || version.length() > 32) throw new IOException("插件版本无效");
         int apiVersion = m.optInt("apiVersion", 1);
         if (apiVersion < 1 || apiVersion > 1000) throw new IOException("apiVersion 无效");
+        int minKernel = m.optInt("minKernel", 0);
+        if (minKernel < 0 || minKernel > 1000) throw new IOException("minKernel 无效");
+        String minUserdataVersion = m.optString("minUserdataVersion", "");
+        if (minUserdataVersion.length() > 32) throw new IOException("minUserdataVersion 过长");
         JSONArray cats = m.optJSONArray("categories");
         if (cats != null) {
             if (cats.length() > MAX_CATEGORIES) throw new IOException("分类过多");
@@ -681,6 +724,8 @@ public class PluginStore {
                 p.put("enabled", keepEnabled);
                 p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
                 p.put("updatedAt", now);
+                if (existing == null) p.put("userDataOutdated", false);
+                applyManifestMeta(p, manifest, pluginId, existing != null);
             } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
             JSONArray plugins = state.optJSONArray("plugins");
             if (existing == null) plugins.put(p);
@@ -722,6 +767,8 @@ public class PluginStore {
                 p.put("enabled", existing != null ? existing.optBoolean("enabled", true) : true);
                 p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
                 p.put("updatedAt", now);
+                if (existing == null) p.put("userDataOutdated", false);
+                applyManifestMeta(p, manifest, id, existing != null);
             } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
             if (existing == null) state.optJSONArray("plugins").put(p);
             saveState(state);
@@ -804,6 +851,9 @@ public class PluginStore {
                     p.put("enabled", existing != null ? existing.optBoolean("enabled", true) : true);
                     p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
                     p.put("updatedAt", now);
+                    if (existing == null) p.put("userDataOutdated", false);
+                    applyManifestMeta(p, manifest, id, existing != null);
+                    p.put("sha256", sha256Hex(zipFile));
                 } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
                 if (existing == null) state.optJSONArray("plugins").put(p);
                 saveState(state);
@@ -863,6 +913,16 @@ public class PluginStore {
 
     public void clearUserdata(String id) {
         deleteRecursive(getUserdataDir(id));
+        synchronized (GLOBAL_LOCK) {
+            JSONObject state = loadState();
+            JSONObject p = findPlugin(state, id);
+            if (p != null && p.optBoolean("userDataOutdated", false)) {
+                try {
+                    p.put("userDataOutdated", false);
+                    saveState(state);
+                } catch (Exception ignored) { }
+            }
+        }
     }
 
     public JSONObject updatePlugin(String id) throws IOException {
@@ -909,6 +969,11 @@ public class PluginStore {
                         row.put("categoryCount", cats != null ? cats.length() : 0);
                         JSONArray caps = m.optJSONArray("capabilities");
                         row.put("capabilities", caps != null ? caps : new JSONArray());
+                        int minKernel = m.optInt("minKernel", 0);
+                        row.put("minKernel", minKernel);
+                        row.put("kernelCompatible", isApiCompatible(m.optInt("apiVersion", 1)) && minKernel <= KERNEL_VERSION);
+                        row.put("minUserdataVersion", m.optString("minUserdataVersion", ""));
+                        row.put("userDataOutdated", p.optBoolean("userDataOutdated", false));
                     }
                 } catch (Exception ignored) { }
                 out.put(row);
@@ -936,6 +1001,7 @@ public class PluginStore {
                     row.put("name", m.optString("name", id));
                     row.put("version", m.optString("version", p.optString("version", "")));
                     row.put("apiVersion", m.optInt("apiVersion", 1));
+                    row.put("minKernel", m.optInt("minKernel", 0));
                     row.put("domains", m.optJSONArray("domains"));
                     row.put("capabilities", m.optJSONArray("capabilities"));
                     row.put("categories", m.optJSONArray("categories"));

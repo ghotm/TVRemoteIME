@@ -534,10 +534,18 @@ public class BrowserActivity extends Activity {
         return apiVersion >= 1 && apiVersion <= KERNEL_API_VERSION;
     }
 
+    /** 运行时插件兼容性：apiVersion 与 minKernel 同时满足才注入脚本，否则按设计降级为内核默认。 */
+    private boolean isRuntimeCompatible(JSONObject p) {
+        if (p == null) return false;
+        int apiVer = p.optInt("apiVersion", 1);
+        int minKernel = p.optInt("minKernel", 0);
+        return isApiVersionCompatible(apiVer) && minKernel <= PluginStore.KERNEL_VERSION;
+    }
+
     private boolean hasCapability(String pluginId, String cap) {
         JSONObject p = findRuntimePlugin(pluginId);
         if (p == null) return false;
-        if (!isApiVersionCompatible(p.optInt("apiVersion", 1))) return false;
+        if (!isRuntimeCompatible(p)) return false;
         JSONArray caps = p.optJSONArray("capabilities");
         if (caps == null) return false;
         for (int i = 0; i < caps.length(); i++) {
@@ -1150,7 +1158,7 @@ public class BrowserActivity extends Activity {
                 pluginCfg.put("version", runtime.optString("version", ""));
                 int apiVer = runtime.optInt("apiVersion", 1);
                 pluginCfg.put("apiVersion", apiVer);
-                boolean compat = isApiVersionCompatible(apiVer);
+                boolean compat = isRuntimeCompatible(runtime);
                 JSONArray caps = new JSONArray();
                 if (compat) {
                     JSONArray rawCaps = runtime.optJSONArray("capabilities");

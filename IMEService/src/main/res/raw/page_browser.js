@@ -567,7 +567,12 @@
           localZipBusy.value = false;
           if (!d) return;
           if (isOk(d)) {
-            api.toast.ok(d.msg || '插件已安装');
+            var sha = d.plugin && d.plugin.sha256 ? d.plugin.sha256 : '';
+            if (sha) {
+              ElementPlus.ElMessageBox.alert('已安装：' + ((d.plugin && d.plugin.id) || '') + '\n\nSHA-256 摘要（供核对）：\n' + sha, '插件已安装', { confirmButtonText: '知道了' }).catch(function () {});
+            } else {
+              api.toast.ok(d.msg || '插件已安装');
+            }
             localFile.value = null;
             localFileName.value = '';
             localFileSize.value = '';
@@ -746,7 +751,10 @@
       '                <tv-pill :tone="p.enabled ? \'good\' : \'neutral\'">{{ p.enabled ? \'已启用\' : \'已停用\' }}</tv-pill>' +
       '                <tv-pill>v{{ p.version || \'?\' }}</tv-pill>' +
       '                <tv-pill v-if="updateVersionOf(p)" tone="warn">可更新 v{{ updateVersionOf(p) }}</tv-pill>' +
+      '                <tv-pill v-if="p.kernelCompatible === false" tone="bad">内核 API 不兼容，已回退默认</tv-pill>' +
       '              </div>' +
+      '              <el-alert v-if="p.kernelCompatible === false" type="warning" :closable="false" show-icon class="tv-mt" title="该插件需内核 API 适配，已回退内核默认播放"/>' +
+      '              <el-alert v-if="p.userDataOutdated" type="warning" :closable="false" show-icon class="tv-mt" title="插件结构已变化，请清除该插件数据后重新配置"/>' +
       '              <div class="tv-browser-plugin-id">{{ p.id }}</div>' +
       '              <div v-if="p.desc" class="tv-browser-plugin-desc">{{ p.desc }}</div>' +
       '              <div class="tv-browser-plugin-meta">来源：{{ repoNameOf(p.repositoryId) }} · 频道 {{ p.channelCount || 0 }} 个 · 分类 {{ p.categoryCount || 0 }} 个 · 更新于 {{ formatTime(p.updatedAt) }}</div>' +
