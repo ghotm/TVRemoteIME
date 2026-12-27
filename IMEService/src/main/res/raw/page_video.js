@@ -164,6 +164,10 @@
           liveBusy.value = false;
           if (!data || typeof data !== 'object' || !data.list) { liveStatusMsg('获取失败，请重试'); return; }
           liveList.value = data.list;
+          // 勾选集合与最新列表求交，丢弃已不存在的 key
+          var keySet = {};
+          data.list.forEach(function (it) { if (it && it.key) keySet[it.key] = true; });
+          liveChecked.value = liveChecked.value.filter(function (k) { return !!keySet[k]; });
           liveRefreshing.value = !!data.refreshing;
           if (data.refreshing) {
             liveStatusMsg(data.list.length === 0 ? '正在获取配置，请稍候…' : ('已列出 ' + data.list.length + ' 个源，正在后台更新…'));
@@ -190,6 +194,21 @@
         liveChecked.value = arr;
       }
       function isLiveChecked(key) { return liveChecked.value.indexOf(key) !== -1; }
+      // 可勾选（有 url）的源
+      var liveCheckable = computed(function () {
+        return liveList.value.filter(function (it) { return it && it.url; });
+      });
+      var liveAllChecked = computed(function () {
+        var list = liveCheckable.value;
+        if (!list.length) return false;
+        var c = liveChecked.value;
+        for (var i = 0; i < list.length; i++) { if (c.indexOf(list[i].key) === -1) return false; }
+        return true;
+      });
+      function toggleLiveAll() {
+        if (liveAllChecked.value) { liveChecked.value = []; return; }
+        liveChecked.value = liveCheckable.value.map(function (it) { return it.key; });
+      }
       function sourceState(item) {
         if (!item || !item.url) return 'unavailable';
         if (item.error) return 'warn';
@@ -312,6 +331,7 @@
         applyBusyKey: applyBusyKey, mergeBusy: mergeBusy, restoreBusyFile: restoreBusyFile,
         openLive: openLive, loadLive: loadLive, toggleLiveCheck: toggleLiveCheck, isLiveChecked: isLiveChecked,
         sourceState: sourceState, applyLive: applyLive, mergeLive: mergeLive, addLive: addLive, removeLive: removeLive,
+        liveCheckable: liveCheckable, liveAllChecked: liveAllChecked, toggleLiveAll: toggleLiveAll,
         loadBackups: loadBackups, restoreBackup: restoreBackup
       };
     },
@@ -369,10 +389,11 @@
       '      </div>' +
 
       '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" :disabled="!liveCheckable.length" @click="toggleLiveAll"><tv-icon name="Check" :size="18"/> {{ liveAllChecked ? \'取消全选\' : \'全选\' }}</el-button>' +
       '        <el-button size="large" type="primary" :loading="mergeBusy" :disabled="!liveChecked.length" @click="mergeLive">' +
       '          <tv-icon name="Check" :size="18"/> 合并所选并应用（已选 {{ liveChecked.length }} 个）' +
       '        </el-button>' +
-      '        <span class="tv-hint-text">勾选多个源可合并成一个列表；也可直接点某个源的「应用」只用它。</span>' +
+      '        <span class="tv-hint-text">勾选多个源可合并成一个列表；也可直接点某个源的「应用」只用它。可用「全选」一次勾选全部可用源。</span>' +
       '      </div>' +
 
       '      <div v-if="liveBusy && !liveList.length" class="tv-loading">正在加载直播源…</div>' +
@@ -385,6 +406,7 @@
       '          <div class="tv-live-info">' +
       '            <div class="tv-live-name">{{ it.name || (it.url ? \'未命名源\' : \'（不可用）\') }}</div>' +
       '            <div class="tv-live-from">来源：{{ it.configName || \'-\' }}<span v-if="it.error"> ｜ {{ it.error }}</span></div>' +
+      '            <div v-if="it.url" class="tv-live-url" :title="it.url">{{ it.url }}</div>' +
       '          </div>' +
       '          <div class="tv-live-actions">' +
       '            <el-button v-if="it.url" size="large" type="primary" :loading="applyBusyKey === it.key" @click="applyLive(it)">应用</el-button>' +

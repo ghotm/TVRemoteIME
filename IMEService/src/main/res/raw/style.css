@@ -314,6 +314,7 @@ img { max-width: 100%; }
 .tv-live-info { flex: 1; min-width: 0; }
 .tv-live-name { font-size: 18px; font-weight: 700; word-break: break-all; }
 .tv-live-from { font-size: 14px; color: var(--c-text-2); word-break: break-all; }
+.tv-live-url { font-size: 13px; color: var(--c-text-2); word-break: break-all; margin-top: 2px; opacity: 0.85; }
 .tv-live-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- 影视仓 ---------- */

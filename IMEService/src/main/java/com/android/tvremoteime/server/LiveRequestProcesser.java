@@ -275,11 +275,14 @@ public class LiveRequestProcesser implements RequestProcesser {
                 if (o == null) {
                     continue;
                 }
-                list.put(o);
                 String u = normalizeUrl(o.optString("url", ""));
                 if (!u.isEmpty()) {
-                    scannedUrls.add(u);
+                    // 同一地址在多个 tvbox 配置中出现时只保留第一条，避免同 key 重复条目
+                    if (!scannedUrls.add(u)) {
+                        continue;
+                    }
                 }
+                list.put(o);
             }
             JSONObject oldCache = loadSourcesCache();
             if (oldCache != null) {
@@ -378,9 +381,55 @@ public class LiveRequestProcesser implements RequestProcesser {
             return null;
         }
         try {
-            return new JSONObject(readFileAsString(sourcesCacheFile));
+            JSONObject cache = new JSONObject(readFileAsString(sourcesCacheFile));
+            ensureUniqueKeys(cache);
+            return cache;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * 修复历史缓存中缺失/重复的 key：前端用 key 做勾选标识，重复 key 会导致勾选一个源时
+     * 所有同 key 的源一起被勾选（「单选变成全选」）。缺失/重复的条目重新生成唯一 key：
+     * 扫描项 s+hash(url)、自定义项 c+hash(url)，hash 冲突时追加 _1/_2… 后缀。
+     */
+    private static void ensureUniqueKeys(JSONObject cache) {
+        if (cache == null) {
+            return;
+        }
+        JSONArray list = cache.optJSONArray("list");
+        if (list == null) {
+            return;
+        }
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject it = list.optJSONObject(i);
+            if (it == null) {
+                continue;
+            }
+            String url = it.optString("url", "");
+            String key = it.optString("key", "");
+            boolean hasUrl = url != null && !url.trim().isEmpty();
+            if (!hasUrl || key.isEmpty() || used.contains(key)) {
+                if (!hasUrl) {
+                    // 无 url 的失败条目：生成占位 key（不含 url），保持每条唯一
+                    key = "x" + i;
+                } else {
+                    key = sourceKey(url, it.optBoolean("custom", false) ? "c" : "s");
+                    if (used.contains(key)) {
+                        int n = 1;
+                        while (used.contains(key + "_" + n)) {
+                            n++;
+                        }
+                        key = key + "_" + n;
+                    }
+                }
+                try {
+                    it.put("key", key);
+                } catch (JSONException ignored) { }
+            }
+            used.add(key);
         }
     }
 
