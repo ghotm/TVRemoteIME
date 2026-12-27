@@ -7,6 +7,7 @@ import android.util.Log;
 import android.webkit.CookieManager;
 
 import com.android.tvremoteime.R;
+import com.android.tvremoteime.browser.PluginStore;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -46,20 +47,30 @@ public class BrowserRequestProcesser implements RequestProcesser {
 
     private final Context context;
     private final File menuFile;
+    private final PluginStore pluginStore;
 
     public BrowserRequestProcesser(Context context) {
         this.context = context;
         this.menuFile = new File(context.getFilesDir(), "browser_menu.json");
+        this.pluginStore = new PluginStore(context);
     }
 
     @Override
     public boolean isRequest(NanoHTTPD.IHTTPSession session, String fileName) {
         if (session.getMethod() == NanoHTTPD.Method.GET) {
-            return "/browser/menu".equals(fileName);
+            switch (fileName) {
+                case "/browser/menu":
+                case "/browser/plugins":
+                case "/browser/repos":
+                    return true;
+            }
+            return false;
         }
         if (session.getMethod() == NanoHTTPD.Method.POST) {
             switch (fileName) {
-                case "/browser/menu":
+                case "/browser/repos":
+                case "/browser/plugins":
+                case "/browser/installLocal":
                 case "/browser/open":
                 case "/browser/cookie":
                 case "/browser/cookieClear":
@@ -74,13 +85,26 @@ public class BrowserRequestProcesser implements RequestProcesser {
                                           Map<String, String> params, Map<String, String> files) {
         try {
             if (session.getMethod() == NanoHTTPD.Method.GET) {
-                return jsonResponse(handleGetMenu());
+                switch (fileName) {
+                    case "/browser/menu":
+                        return jsonResponse(pluginStore.getMergedMenu());
+                    case "/browser/plugins":
+                        return jsonResponse(handleGetPlugins());
+                    case "/browser/repos":
+                        return jsonResponse(messageJsonWith("ok", "ok", "list", pluginStore.listRepositories()));
+                    default:
+                        return jsonResponse(errorJson("未知接口"));
+                }
             }
             switch (fileName) {
-                case "/browser/menu":
-                    return jsonResponse(handleSaveMenu(params.get("menu")));
+                case "/browser/repos":
+                    return jsonResponse(handleReposPost(params));
+                case "/browser/plugins":
+                    return jsonResponse(handlePluginsPost(params));
+                case "/browser/installLocal":
+                    return jsonResponse(handleInstallLocal(params, files));
                 case "/browser/open":
-                    return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext")));
+                    return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext"), params.get("pluginId")));
                 case "/browser/cookie":
                     return jsonResponse(handleSetCookie(params.get("url"), params.get("cookie")));
                 case "/browser/cookieClear":
@@ -91,6 +115,155 @@ public class BrowserRequestProcesser implements RequestProcesser {
         } catch (Exception e) {
             Log.e(TAG, "处理浏览器接口出错: " + fileName, e);
             return jsonResponse(errorJson("服务器内部错误：" + shorten(e.getMessage())));
+        }
+    }
+
+    // ------------------------------------------------------------ 插件管理接口
+
+    private String handleGetPlugins() throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("code", 0);
+        out.put("installed", pluginStore.listInstalledPlugins());
+        out.put("repos", pluginStore.getCatalog());
+        out.put("menu", pluginStore.getMergedMenu());
+        return out.toString();
+    }
+
+    private static JSONObject messageJsonWith(String code, String msg, String key, Object value) throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("code", code);
+        out.put("msg", msg);
+        out.put(key, value);
+        return out;
+    }
+
+    private String handleReposPost(Map<String, String> params) throws JSONException {
+        String action = params.get("action") == null ? "" : params.get("action").trim();
+        try {
+            if ("add".equals(action)) {
+                JSONObject repo = pluginStore.addRepository(params.get("url"), params.get("name"));
+                JSONObject out = messageJson("ok", "仓库已添加");
+                out.put("repo", repo);
+                return out.toString();
+            }
+            if ("remove".equals(action)) {
+                boolean ok = pluginStore.removeRepository(params.get("id"));
+                return ok ? messageJson("ok", "仓库已移除").toString() : errorJson("仓库不存在").toString();
+            }
+            if ("refresh".equals(action)) {
+                pluginStore.refreshRepository(params.get("id"));
+                return messageJson("ok", "仓库已刷新").toString();
+            }
+            return errorJson("未知操作").toString();
+        } catch (Exception e) {
+            Log.w(TAG, "仓库操作失败: " + action, e);
+            return errorJson(e.getMessage() == null ? "操作失败" : e.getMessage()).toString();
+        }
+    }
+
+    private String handlePluginsPost(Map<String, String> params) throws JSONException {
+        String action = params.get("action") == null ? "" : params.get("action").trim();
+        try {
+            if ("install".equals(action)) {
+                boolean sw = "true".equalsIgnoreCase(params.get("switchSource"));
+                JSONObject p = pluginStore.installFromRepo(params.get("repoId"), params.get("id"), sw);
+                JSONObject out = messageJson("ok", "插件已安装");
+                out.put("plugin", p);
+                return out.toString();
+            }
+            if ("update".equals(action)) {
+                JSONObject p = pluginStore.updatePlugin(params.get("id"));
+                JSONObject out = messageJson("ok", "插件已更新");
+                out.put("plugin", p);
+                return out.toString();
+            }
+            if ("uninstall".equals(action)) {
+                boolean del = "true".equalsIgnoreCase(params.get("deleteData"));
+                boolean ok = pluginStore.uninstallPlugin(params.get("id"), del);
+                return ok ? messageJson("ok", "插件已卸载").toString() : errorJson("插件未安装").toString();
+            }
+            if ("toggle".equals(action)) {
+                boolean en = !"false".equalsIgnoreCase(params.get("enable"));
+                boolean ok = pluginStore.setEnabled(params.get("id"), en);
+                return ok ? messageJson("ok", en ? "已启用" : "已停用").toString() : errorJson("插件未安装").toString();
+            }
+            if ("reorder".equals(action)) {
+                String raw = params.get("ids");
+                JSONArray ids = new JSONArray();
+                if (raw != null && !raw.trim().isEmpty()) {
+                    if (raw.trim().startsWith("[")) {
+                        ids = new JSONArray(raw);
+                    } else {
+                        for (String k : raw.split(",")) if (!k.trim().isEmpty()) ids.put(k.trim());
+                    }
+                }
+                boolean ok = pluginStore.reorderPlugins(ids);
+                return ok ? messageJson("ok", "顺序已保存").toString() : errorJson("排序失败").toString();
+            }
+            if ("checkUpdates".equals(action)) {
+                JSONArray updates = new JSONArray();
+                JSONArray installed = pluginStore.listInstalledPlugins();
+                JSONArray catalog = pluginStore.getCatalog();
+                for (int i = 0; i < installed.length(); i++) {
+                    JSONObject p = installed.optJSONObject(i);
+                    if (p == null) continue;
+                    String id = p.optString("id", "");
+                    String repoId = p.optString("repositoryId", "");
+                    if ("local".equals(repoId)) continue;
+                    for (int r = 0; r < catalog.length(); r++) {
+                        JSONObject repo = catalog.optJSONObject(r);
+                        if (repo == null || !repoId.equals(repo.optString("id", ""))) continue;
+                        JSONArray ps = repo.optJSONArray("plugins");
+                        if (ps == null) continue;
+                        for (int j = 0; j < ps.length(); j++) {
+                            JSONObject ep = ps.optJSONObject(j);
+                            if (ep == null || !id.equals(ep.optString("id", ""))) continue;
+                            if (PluginStore.compareVersions(ep.optString("version", ""), p.optString("version", "")) > 0) {
+                                JSONObject u = new JSONObject();
+                                u.put("id", id);
+                                u.put("name", p.optString("name", id));
+                                u.put("installedVersion", p.optString("version", ""));
+                                u.put("version", ep.optString("version", ""));
+                                updates.put(u);
+                            }
+                        }
+                    }
+                }
+                JSONObject out = messageJson("ok", updates.length() == 0 ? "所有插件已是最新" : ("发现 " + updates.length() + " 个可更新插件"));
+                out.put("updates", updates);
+                return out.toString();
+            }
+            if ("clearData".equals(action)) {
+                pluginStore.clearUserdata(params.get("id"));
+                return messageJson("ok", "插件数据已清除").toString();
+            }
+            return errorJson("未知操作").toString();
+        } catch (Exception e) {
+            Log.w(TAG, "插件操作失败: " + action, e);
+            return errorJson(e.getMessage() == null ? "操作失败" : e.getMessage()).toString();
+        }
+    }
+
+    private String handleInstallLocal(Map<String, String> params, Map<String, String> files) throws JSONException {
+        try {
+            String url = params.get("url");
+            if (url != null && !url.trim().isEmpty()) {
+                JSONObject p = pluginStore.installFromManifestUrl(url.trim());
+                JSONObject out = messageJson("ok", "插件已安装");
+                out.put("plugin", p);
+                return out.toString();
+            }
+            String filePath = files != null ? files.get("file") : null;
+            if (filePath == null || filePath.trim().isEmpty()) {
+                return errorJson("请选择插件 zip 文件或填写单插件清单 URL").toString();
+            }
+            JSONObject p = pluginStore.installFromZip(new File(filePath));
+            JSONObject out = messageJson("ok", "插件已安装");
+            out.put("plugin", p);
+            return out.toString();
+        } catch (Exception e) {
+            Log.w(TAG, "本地安装插件失败", e);
+            return errorJson(e.getMessage() == null ? "安装失败" : e.getMessage()).toString();
         }
     }
 
@@ -301,7 +474,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
 
     // ------------------------------------------------------------ 打开网页
 
-    private String handleOpen(String name, String url, String autoNext) throws JSONException {
+    private String handleOpen(String name, String url, String autoNext, String pluginId) throws JSONException {
         String u = url == null ? "" : url.trim();
         String uerr = validateUrl(u);
         if (uerr != null) {
@@ -319,6 +492,9 @@ public class BrowserRequestProcesser implements RequestProcesser {
             intent.putExtra("name", n);
             intent.putExtra("url", u);
             intent.putExtra("autoNext", next);
+            if (pluginId != null && !pluginId.trim().isEmpty()) {
+                intent.putExtra("pluginId", pluginId.trim());
+            }
             context.startActivity(intent);
             return messageJson("ok", "已打开").toString();
         } catch (Exception e) {
