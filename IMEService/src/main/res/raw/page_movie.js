@@ -369,8 +369,9 @@
       '            <div class="tv-movie-pic"><img v-if="safePic(v.pic)" :src="safePic(v.pic)" alt="" loading="lazy" @error="$event.target.style.display=\'none\'"/><tv-icon v-else name="Film" :size="40"/></div>' +
       '            <div class="tv-movie-info">' +
       '              <div class="tv-movie-name">{{ v.name }}<span v-if="v.year" class="tv-movie-year">（{{ v.year }}）</span></div>' +
+      '              <div class="tv-movie-source-tag">来源：{{ v.sourceName || v.source || \'未知来源\' }}</div>' +
       '              <div v-if="v.sub" class="tv-movie-sub">{{ v.sub }}</div>' +
-      '              <div class="tv-movie-meta">{{ v.sourceName || \'\' }}<span v-if="v.actor"> · {{ v.actor }}</span></div>' +
+      '              <div class="tv-movie-meta"><span v-if="v.actor">{{ v.actor }}</span></div>' +
       '            </div>' +
       '          </button>' +
       '        </div>' +
