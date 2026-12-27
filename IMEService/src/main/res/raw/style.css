@@ -551,3 +551,37 @@ img { max-width: 100%; }
 	.tv-browser-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); max-height: 400px; }
 	.tv-browser-url-row { grid-template-columns: 1fr; }
 }
+
+/* ---------- 网页视频：插件管理 ---------- */
+.tv-browser-btn:disabled { opacity: 0.6; cursor: default; }
+.tv-browser-plugin-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tv-browser-plugin-form { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tv-browser-plugin-list { display: flex; flex-direction: column; gap: 10px; }
+.tv-browser-plugin-item { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 2px solid var(--c-border); border-radius: var(--r-md); background: #FBFDFF; flex-wrap: wrap; }
+.tv-browser-plugin-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 4px; }
+.tv-browser-plugin-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tv-browser-plugin-name { font-size: 18px; font-weight: 800; color: var(--c-text); word-break: break-all; }
+.tv-browser-plugin-id { font-size: 13px; color: var(--c-muted); word-break: break-all; }
+.tv-browser-plugin-desc { font-size: 15px; color: var(--c-text-2); line-height: 1.5; word-break: break-word; }
+.tv-browser-plugin-meta { font-size: 14px; color: var(--c-muted); word-break: break-all; }
+.tv-browser-plugin-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tv-browser-plugin-actions .el-button { min-height: 44px; }
+.tv-browser-plugin-icon { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 10px; border: 1px solid var(--c-border); background: #EAF3F9; object-fit: contain; }
+.tv-browser-plugin-repo { border: 2px solid var(--c-border); border-radius: var(--r-md); background: #FBFDFF; padding: 12px 14px; margin-top: 12px; }
+.tv-browser-plugin-repo-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.tv-browser-plugin-repo-name { font-size: 17px; font-weight: 800; color: var(--c-primary-dark); }
+.tv-browser-plugin-repo-url { font-size: 13px; color: var(--c-muted); word-break: break-all; }
+.tv-browser-plugin-repo-err { margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: var(--c-danger-soft); color: var(--c-danger); font-size: 14px; font-weight: 600; word-break: break-all; }
+.tv-browser-plugin-catalog { display: flex; flex-direction: column; gap: 8px; }
+.tv-browser-plugin-updates { margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.tv-browser-plugin-update-list { display: flex; flex-direction: column; gap: 8px; }
+.tv-browser-plugin-update-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 2px solid #F0C36D; border-radius: 12px; background: #FFF8E6; font-size: 16px; font-weight: 600; }
+.tv-browser-plugin-local { display: flex; flex-direction: column; gap: 12px; }
+.tv-browser-plugin-local-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tv-browser-plugin-file { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: var(--c-text-2); word-break: break-all; flex-wrap: wrap; }
+.tv-browser-plugin-clear { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tv-browser-plugin-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--c-text-2); }
+@media (max-width: 900px) {
+	.tv-browser-plugin-form, .tv-browser-plugin-local-row, .tv-browser-plugin-clear { grid-template-columns: 1fr; }
+	.tv-browser-plugin-actions { justify-content: flex-start; }
+}

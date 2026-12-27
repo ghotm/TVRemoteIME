@@ -553,6 +553,15 @@ public class BrowserRequestProcesser implements RequestProcesser {
 
     private String handleClearCookie(String url) throws JSONException {
         String u = url == null ? "" : url.trim();
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        if (u.isEmpty()) {
+            // 留空表示清除全部登录态（WebView 全部 Cookie）
+            cm.removeAllCookies(null);
+            cm.flush();
+            return messageJson("ok", "已清除全部登录态").toString();
+        }
+        // 以下按域名清理
         String uerr = validateUrl(u);
         if (uerr != null) {
             return errorJson(uerr).toString();
@@ -561,7 +570,6 @@ public class BrowserRequestProcesser implements RequestProcesser {
         if (origin == null) {
             return errorJson("无法解析网址").toString();
         }
-        CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         String host = Uri.parse(origin).getHost();
         String existing = cm.getCookie(origin);
