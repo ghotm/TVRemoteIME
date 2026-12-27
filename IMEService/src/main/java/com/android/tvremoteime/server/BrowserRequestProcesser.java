@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.util.Log;
 import android.webkit.CookieManager;
 
-import com.android.tvremoteime.R;
 import com.android.tvremoteime.browser.PluginStore;
 
 import org.json.JSONArray;
@@ -16,8 +15,6 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
 import java.util.Map;
@@ -26,9 +23,11 @@ import fi.iki.elonen.NanoHTTPD;
 
 /**
  * Web 端「网页视频」功能的后端接口：
- * - GET  /browser/menu                 读取频道菜单（不存在时用内置 R.raw.browser_channels 种子化）
- * - POST /browser/menu {menu}          保存频道菜单（整体替换，JSON 校验 + 原子写）
- * - POST /browser/open {name,url,autoNext}  拉起电视端 BrowserActivity 打开网页
+ * - GET  /browser/menu                 合并启用插件的频道菜单
+ * - GET  /browser/plugins              已安装插件 + 仓库目录 + 菜单
+ * - GET  /browser/repos                仓库列表
+ * - POST /browser/repos | /browser/plugins | /browser/installLocal 插件仓库/安装管理
+ * - POST /browser/open {name,url,autoNext,pluginId}  拉起电视端 BrowserActivity 打开网页
  * - POST /browser/cookie {url,cookie}  把 Cookie 写入 WebView CookieManager（立即 flush）
  * - POST /browser/cookieClear {url}    清除该域登录态（Cookie + WebView 缓存数据）
  */
@@ -36,22 +35,15 @@ public class BrowserRequestProcesser implements RequestProcesser {
 
     private static final String TAG = "BrowserRequestProcesser";
 
-    /** 菜单请求体总大小上限（字节）。 */
-    private static final int MENU_MAX_BYTES = 4 * 1024 * 1024;
     private static final int URL_MAX_LEN = 2048;
     private static final int NAME_MAX_LEN = 100;
-    private static final int JS_MAX_LEN = 16 * 1024;
-    private static final int SELECTOR_MAX_LEN = 256;
-    private static final int CHANNEL_MAX = 3000;
     private static final int COOKIE_MAX_LEN = 16 * 1024;
 
     private final Context context;
-    private final File menuFile;
     private final PluginStore pluginStore;
 
     public BrowserRequestProcesser(Context context) {
         this.context = context;
-        this.menuFile = new File(context.getFilesDir(), "browser_menu.json");
         this.pluginStore = new PluginStore(context);
     }
 
@@ -266,213 +258,6 @@ public class BrowserRequestProcesser implements RequestProcesser {
             return errorJson(e.getMessage() == null ? "安装失败" : e.getMessage()).toString();
         }
     }
-
-    // ------------------------------------------------------------ 菜单读写
-
-    private String handleGetMenu() throws JSONException {
-        synchronized (this) {
-            JSONObject cached = loadMenuFile();
-            if (cached != null) {
-                return cached.toString();
-            }
-            // 首次：从内置资源种子化（tv.json 原始只有 data，服务端补齐 version/updated）
-            JSONObject seeded = loadSeedMenu();
-            if (seeded == null) {
-                return errorJson("内置频道数据读取失败").toString();
-            }
-            if (!saveMenuFile(seeded)) {
-                Log.e(TAG, "写入内置频道种子失败");
-            }
-            return seeded.toString();
-        }
-    }
-
-    private String handleSaveMenu(String menuJson) throws JSONException {
-        if (menuJson == null || menuJson.trim().isEmpty()) {
-            return errorJson("菜单内容为空").toString();
-        }
-        if (menuJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MENU_MAX_BYTES) {
-            return errorJson("菜单内容过大（超过 4MB 上限）").toString();
-        }
-        JSONObject root;
-        try {
-            root = new JSONObject(menuJson);
-        } catch (JSONException e) {
-            return errorJson("菜单不是合法的 JSON").toString();
-        }
-        JSONArray data = root.optJSONArray("data");
-        if (data == null) {
-            return errorJson("菜单缺少 data 数组").toString();
-        }
-        int totalChannels = 0;
-        for (int i = 0; i < data.length(); i++) {
-            JSONObject g = data.optJSONObject(i);
-            if (g == null) {
-                return errorJson("第 " + (i + 1) + " 个分组格式错误").toString();
-            }
-            String tag = g.optString("tag", "").trim();
-            String gname = g.optString("name", "").trim();
-            if (tag.isEmpty() || gname.isEmpty()) {
-                return errorJson("第 " + (i + 1) + " 个分组缺少 tag 或 name").toString();
-            }
-            // 分类（可选）：live=直播电视 / movie=影视 / kids=儿童 / 其它自定义文本，缺省 live
-            String category = g.optString("category", "").trim();
-            if (category.isEmpty()) {
-                g.remove("category");
-            } else {
-                if (category.length() > NAME_MAX_LEN) {
-                    return errorJson("第 " + (i + 1) + " 个分组的分类名过长").toString();
-                }
-                g.put("category", category);
-            }
-            if (tag.length() > NAME_MAX_LEN || gname.length() > NAME_MAX_LEN) {
-                return errorJson("分组名称过长").toString();
-            }
-            JSONArray vods = g.optJSONArray("vods");
-            if (vods == null) {
-                g.put("vods", new JSONArray());
-                vods = g.optJSONArray("vods");
-            }
-            for (int j = 0; j < vods.length(); j++) {
-                totalChannels++;
-                if (totalChannels > CHANNEL_MAX) {
-                    return errorJson("频道总数超过上限（" + CHANNEL_MAX + "）").toString();
-                }
-                JSONObject v = vods.optJSONObject(j);
-                if (v == null) {
-                    return errorJson("分组「" + gname + "」第 " + (j + 1) + " 个频道格式错误").toString();
-                }
-                String vname = v.optString("name", "").trim();
-                String vurl = v.optString("url", "").trim();
-                String verr = validateName(vname);
-                if (verr != null) {
-                    return errorJson("分组「" + gname + "」第 " + (j + 1) + " 个频道：" + verr).toString();
-                }
-                String uerr = validateUrl(vurl);
-                if (uerr != null) {
-                    return errorJson("频道「" + vname + "」：" + uerr).toString();
-                }
-                v.put("name", vname);
-                v.put("url", vurl);
-                String js = v.optString("js", "");
-                if (!js.isEmpty()) {
-                    if (js.length() > JS_MAX_LEN) {
-                        return errorJson("频道「" + vname + "」的自定义 JS 超过 16KB").toString();
-                    }
-                } else {
-                    v.remove("js");
-                }
-                String loginUrl = v.optString("loginUrl", "").trim();
-                if (!loginUrl.isEmpty()) {
-                    String lerr = validateUrl(loginUrl);
-                    if (lerr != null) {
-                        return errorJson("频道「" + vname + "」的登录页地址：" + lerr).toString();
-                    }
-                    v.put("loginUrl", loginUrl);
-                } else {
-                    v.remove("loginUrl");
-                }
-                String selector = v.optString("autoNextSelector", "").trim();
-                if (!selector.isEmpty()) {
-                    if (selector.length() > SELECTOR_MAX_LEN) {
-                        return errorJson("频道「" + vname + "」的下一集选择器过长").toString();
-                    }
-                    for (int k = 0; k < selector.length(); k++) {
-                        char c = selector.charAt(k);
-                        if (c == '"' || c == '\'' || c == '\\' || c == '<' || c == '>' || c == '\r' || c == '\n') {
-                            return errorJson("频道「" + vname + "」的下一集选择器含有非法字符").toString();
-                        }
-                    }
-                    v.put("autoNextSelector", selector);
-                } else {
-                    v.remove("autoNextSelector");
-                }
-            }
-        }
-        // 服务端生成 version/updated，忽略客户端提交值；categories（分类清单）为可选顶层字段
-        JSONObject toSave = new JSONObject();
-        toSave.put("version", 1);
-        toSave.put("updated", System.currentTimeMillis());
-        toSave.put("data", data);
-        JSONArray cats = root.optJSONArray("categories");
-        if (cats != null) {
-            if (cats.length() > 64) {
-                return errorJson("分类数量超过上限（64）").toString();
-            }
-            toSave.put("categories", cats);
-        }
-        boolean saved;
-        synchronized (this) {
-            saved = saveMenuFile(toSave);
-        }
-        if (!saved) {
-            return errorJson("保存失败：无法写入频道文件").toString();
-        }
-        return messageJson("ok", "已保存 " + totalChannels + " 个频道").toString();
-    }
-
-    private JSONObject loadMenuFile() {
-        if (!menuFile.exists()) {
-            return null;
-        }
-        try {
-            String text = readFileAsString(menuFile);
-            JSONObject o = new JSONObject(text);
-            if (o.optJSONArray("data") == null) {
-                return null;
-            }
-            if (!o.has("version")) {
-                o.put("version", 1);
-            }
-            if (!o.has("updated")) {
-                o.put("updated", 0);
-            }
-            return o;
-        } catch (Exception e) {
-            Log.w(TAG, "读取菜单文件失败", e);
-            return null;
-        }
-    }
-
-    private JSONObject loadSeedMenu() {
-        try (InputStream in = context.getResources().openRawResource(R.raw.browser_channels)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            JSONObject seed = new JSONObject(new String(out.toByteArray(), "UTF-8"));
-            JSONObject o = new JSONObject();
-            o.put("version", 1);
-            o.put("updated", System.currentTimeMillis());
-            o.put("data", seed.optJSONArray("data") != null ? seed.optJSONArray("data") : new JSONArray());
-            return o;
-        } catch (Exception e) {
-            Log.e(TAG, "读取内置频道数据失败", e);
-            return null;
-        }
-    }
-
-    private boolean saveMenuFile(JSONObject obj) {
-        File tmp = new File(menuFile.getParentFile(), menuFile.getName() + ".tmp");
-        try {
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(obj.toString().getBytes("UTF-8"));
-                out.flush();
-            }
-            if (!tmp.renameTo(menuFile)) {
-                Log.e(TAG, "保存菜单失败：重命名临时文件失败");
-                return false;
-            }
-            return true;
-        } catch (Exception e) {
-            Log.e(TAG, "保存菜单失败", e);
-            return false;
-        }
-    }
-
-    // ------------------------------------------------------------ 打开网页
 
     private String handleOpen(String name, String url, String autoNext, String pluginId) throws JSONException {
         String u = url == null ? "" : url.trim();
