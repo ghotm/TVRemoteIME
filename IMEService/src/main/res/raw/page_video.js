@@ -287,7 +287,7 @@
       }
       function removeLive(item) {
         if (!item || !item.key) return;
-        ElementPlus.ElMessageBox.confirm('确定删除这个自定义直播源吗？', '删除直播源', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+        ElementPlus.ElMessageBox.confirm(item.custom ? '确定删除这个自定义直播源吗？' : '确定删除这个直播源吗？删除后刷新时不会再自动出现（重新添加同地址可恢复）。', '删除直播源', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
           .then(function () {
             return api.post('/live/removeSource', { key: item.key });
           }).then(function (data) {

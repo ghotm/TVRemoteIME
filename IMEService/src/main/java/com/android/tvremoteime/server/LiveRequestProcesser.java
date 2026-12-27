@@ -284,15 +284,28 @@ public class LiveRequestProcesser implements RequestProcesser {
                 }
             }
         }
+        // tvbox 型订阅的 lives[] 也纳入本次扫描：先在锁内短暂读取订阅列表（不持锁做网络 I/O），
+        // 下载解析全部在锁外完成，避免阻塞 handleSources/addSource/removeSource/merge 与前端轮询
+        List<String[]> subConfigs = new ArrayList<>(); // {subName, subUrl}
+        synchronized (liveSourcesLock) {
+            JSONObject snap = loadSourcesCache();
+            JSONArray subsSnap = snap != null ? snap.optJSONArray("subscriptions") : null;
+            if (subsSnap != null) {
+                for (int i = 0; i < subsSnap.length(); i++) {
+                    JSONObject sub = subsSnap.optJSONObject(i);
+                    if (sub == null || !"tvbox".equals(sub.optString("kind", ""))) continue;
+                    String su = sub.optString("url", "");
+                    if (!TextUtils.isEmpty(su)) {
+                        subConfigs.add(new String[]{sub.optString("name", "订阅"), su});
+                    }
+                }
+            }
+        }
+        appendSubscriptionScanned(scanned, subConfigs);
+
         // 锁内：合并自定义源（刷新不覆盖；与扫描同 url 的自定义源由扫描项代替，避免重复）并原子保存
         synchronized (liveSourcesLock) {
             JSONObject oldCache = loadSourcesCache();
-            // tvbox 型订阅的 lives[] 也纳入本次扫描（生成扫描源）
-            try {
-                appendSubscriptionScanned(scanned, oldCache);
-            } catch (Exception e) {
-                Log.w(TAG, "追加订阅直播配置失败", e);
-            }
             JSONArray list = new JSONArray();
             java.util.Set<String> scannedUrls = new java.util.HashSet<>();
             // 读取墓碑：用户删除过的扫描源 url 不再合并（避免刷新重建）
@@ -315,12 +328,13 @@ public class LiveRequestProcesser implements RequestProcesser {
                 }
                 String u = normalizeUrl(o.optString("url", ""));
                 if (!u.isEmpty()) {
-                    // 同一地址在多个 tvbox 配置中出现时只保留第一条，避免同 key 重复条目
-                    if (!scannedUrls.add(u)) {
+                    // 命中墓碑的扫描源跳过（用户已删除）；先判断墓碑再记入 scannedUrls，
+                    // 否则同 url 的自定义源会被误判为「已由扫描项提供」而丢弃
+                    if (tombstones.contains(u)) {
                         continue;
                     }
-                    // 命中墓碑的扫描源跳过（用户已删除）
-                    if (tombstones.contains(u)) {
+                    // 同一地址在多个 tvbox 配置中出现时只保留第一条，避免同 key 重复条目
+                    if (!scannedUrls.add(u)) {
                         continue;
                     }
                 }
@@ -498,21 +512,32 @@ public class LiveRequestProcesser implements RequestProcesser {
         }
     }
 
+    /** 新缓存对象骨架（version/lastUpdated/list + 空 removedUrls/subscriptions），避免丢顶层字段。 */
+    private static JSONObject newCacheObject(JSONArray list, long timestamp) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("version", 1);
+        o.put("lastUpdated", timestamp);
+        o.put("removedUrls", new JSONArray());
+        o.put("subscriptions", new JSONArray());
+        o.put("list", list);
+        return o;
+    }
+
+    /**
+     * 保存直播源缓存。统一走 saveCacheObject：若已有缓存文件则在其对象上替换 list/lastUpdated
+     * 以保留 subscriptions / removedUrls 等顶层字段，避免「双写路径」把订阅和墓碑清空。
+     */
     private void saveSourcesCache(JSONArray list, long timestamp) {
+        JSONObject base = loadSourcesCache();
         try {
-            JSONObject o = new JSONObject();
-            o.put("version", 1);
-            o.put("lastUpdated", timestamp);
-            o.put("list", list);
-            File tmp = new File(sourcesCacheFile.getParentFile(), sourcesCacheFile.getName() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(o.toString().getBytes("UTF-8"));
-                out.flush();
+            JSONObject o = base != null ? base : newCacheObject(list, timestamp);
+            if (base != null) {
+                o.put("list", list);
+                o.put("lastUpdated", timestamp);
+                if (!o.has("removedUrls")) o.put("removedUrls", new JSONArray());
+                if (!o.has("subscriptions")) o.put("subscriptions", new JSONArray());
             }
-            // 同目录直接 rename 原子覆盖旧文件（Android/Linux rename(2) 覆盖语义），避免先 delete 导致失败丢文件
-            if (!tmp.renameTo(sourcesCacheFile)) {
-                Log.e(TAG, "保存直播源缓存失败：重命名临时文件失败，保留临时文件 " + tmp.getName());
-            }
+            saveCacheObject(o);
         } catch (Exception e) {
             Log.e(TAG, "保存直播源缓存失败", e);
         }
@@ -738,7 +763,19 @@ public class LiveRequestProcesser implements RequestProcesser {
             item.put("error", warn);
             item.put("custom", true);
             list.put(item);
-            saveSourcesCache(list, cache != null ? cache.optLong("lastUpdated", 0) : 0);
+            if (cache != null) {
+                cache.put("list", list);
+                cache.put("removedUrls", removed != null ? removed : new JSONArray());
+                saveCacheObject(cache);
+            } else {
+                JSONObject fresh = new JSONObject();
+                fresh.put("version", 1);
+                fresh.put("lastUpdated", 0L);
+                fresh.put("removedUrls", new JSONArray());
+                fresh.put("subscriptions", new JSONArray());
+                fresh.put("list", list);
+                saveCacheObject(fresh);
+            }
             JSONObject o = new JSONObject();
             o.put("code", "ok");
             o.put("msg", warn.isEmpty() ? "已添加自定义源" : "已添加自定义源（未完整验证，可尝试应用）");
@@ -857,7 +894,20 @@ public class LiveRequestProcesser implements RequestProcesser {
                 }
             }
             JSONObject sub = new JSONObject();
-            sub.put("key", sourceKey(furl, "b"));
+            String subKey = sourceKey(furl, "b");
+            {
+                java.util.Set<String> usedSubKeys = new java.util.HashSet<>();
+                for (int i = 0; i < subs.length(); i++) {
+                    JSONObject e = subs.optJSONObject(i);
+                    if (e != null) usedSubKeys.add(e.optString("key", ""));
+                }
+                if (usedSubKeys.contains(subKey)) {
+                    int n = 1;
+                    while (usedSubKeys.contains(subKey + "_" + n)) n++;
+                    subKey = subKey + "_" + n;
+                }
+            }
+            sub.put("key", subKey);
             sub.put("name", fname);
             sub.put("url", furl);
             sub.put("kind", isTvboxConfig ? "tvbox" : "list");
@@ -904,6 +954,7 @@ public class LiveRequestProcesser implements RequestProcesser {
                 item.put("url", e[1]);
                 item.put("error", "");
                 item.put("custom", true);
+                item.put("subKey", subKey);
                 list.put(item);
                 existingUrls.add(nu);
                 added++;
@@ -939,16 +990,24 @@ public class LiveRequestProcesser implements RequestProcesser {
             String subName = target.optString("name", "");
             String subUrl = target.optString("url", "");
             cache.put("subscriptions", subs);
-            // 移除该订阅生成的源条目（按 configName 或 url 匹配）
+            // 移除该订阅生成的源条目：优先按 subKey 精确匹配（避免误删同名手动自定义源）；
+            // 历史条目（无 subKey）再按 configName / url 兜底
             JSONArray list = cache.optJSONArray("list");
             if (list != null) {
                 for (int i = list.length() - 1; i >= 0; i--) {
                     JSONObject it = list.optJSONObject(i);
                     if (it == null || !it.optBoolean("custom", false)) continue;
-                    String cn = it.optString("configName", "");
-                    boolean byName = subName.equals(cn) || (subName + "（订阅）").equals(cn);
-                    boolean byUrl = normalizeUrl(it.optString("url", "")).equals(normalizeUrl(subUrl));
-                    if (byName || byUrl) {
+                    String sk = it.optString("subKey", "");
+                    boolean matched;
+                    if (!sk.isEmpty()) {
+                        matched = key.equals(sk);
+                    } else {
+                        String cn = it.optString("configName", "");
+                        boolean byName = subName.equals(cn) || (subName + "（订阅）").equals(cn);
+                        boolean byUrl = normalizeUrl(it.optString("url", "")).equals(normalizeUrl(subUrl));
+                        matched = byName || byUrl;
+                    }
+                    if (matched) {
                         list.remove(i);
                     }
                 }
@@ -962,16 +1021,13 @@ public class LiveRequestProcesser implements RequestProcesser {
         }
     }
 
-    /** 刷新时把启用的 tvbox 型订阅的 lives[] 也纳入扫描（生成扫描源）。 */
-    private void appendSubscriptionScanned(JSONArray scanned, JSONObject oldCache) throws JSONException {
-        if (oldCache == null) return;
-        JSONArray subs = oldCache.optJSONArray("subscriptions");
-        if (subs == null) return;
-        for (int i = 0; i < subs.length(); i++) {
-            JSONObject sub = subs.optJSONObject(i);
-            if (sub == null || !"tvbox".equals(sub.optString("kind", ""))) continue;
-            String subUrl = sub.optString("url", "");
-            String subName = sub.optString("name", "订阅");
+    /** 刷新时把 tvbox 型订阅的 lives[] 也纳入扫描（生成扫描源）。纯锁外执行：传入已读取的订阅配置 {name,url}。 */
+    private void appendSubscriptionScanned(JSONArray scanned, List<String[]> subConfigs) {
+        if (subConfigs == null) return;
+        for (String[] sub : subConfigs) {
+            if (sub == null || sub.length < 2) continue;
+            String subName = sub[0];
+            String subUrl = sub[1];
             if (TextUtils.isEmpty(subUrl)) continue;
             try {
                 HttpFetcher.Fetched f = HttpFetcher.fetchBytes(subUrl, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
