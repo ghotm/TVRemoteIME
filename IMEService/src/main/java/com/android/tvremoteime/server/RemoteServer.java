@@ -51,6 +51,7 @@ public class RemoteServer extends NanoHTTPD
     private ArrayList<RequestProcesser> postRequestProcessers = new ArrayList<>();
     private MovieRequestProcesser movieRequestProcesser = null;
     private LiveRequestProcesser liveRequestProcesser = null;
+    private BrowserRequestProcesser browserRequestProcesser = null;
 
     public void setDataReceiver(DataReceiver receiver){
         mDataReceiver = receiver;
@@ -67,6 +68,7 @@ public class RemoteServer extends NanoHTTPD
         mContext = context;
         movieRequestProcesser = new MovieRequestProcesser(context);
         liveRequestProcesser = new LiveRequestProcesser(context);
+        browserRequestProcesser = new BrowserRequestProcesser(context);
         this.addGetRequestProcessers();
         this.addPostRequestProcessers();
     }
@@ -200,6 +202,7 @@ public class RemoteServer extends NanoHTTPD
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_file.js", R.raw.page_file, "application/x-javascript"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_video.js", R.raw.page_video, "application/x-javascript"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_movie.js", R.raw.page_movie, "application/x-javascript"));
+        this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/page_browser.js", R.raw.page_browser, "application/x-javascript"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/app_shell.js", R.raw.app_shell, "application/x-javascript"));
         this.getRequestProcessers.add(new RawRequestProcesser(this.mContext, "/favicon.ico", R.drawable.ic_launcher, "image/x-icon"));
         this.getRequestProcessers.add(new FileRequestProcesser(this.mContext));
@@ -209,6 +212,7 @@ public class RemoteServer extends NanoHTTPD
         this.getRequestProcessers.add(new OtherGetRequestProcesser(this.mContext));
         this.getRequestProcessers.add(this.liveRequestProcesser);
         this.getRequestProcessers.add(this.movieRequestProcesser);
+        this.getRequestProcessers.add(this.browserRequestProcesser);
     }
     private void addPostRequestProcessers(){
         this.postRequestProcessers.add(new InputRequestProcesser(this.mContext, this));
@@ -222,6 +226,7 @@ public class RemoteServer extends NanoHTTPD
         this.postRequestProcessers.add(new OtherPostRequestProcesser(this.mContext));
         this.postRequestProcessers.add(this.liveRequestProcesser);
         this.postRequestProcessers.add(this.movieRequestProcesser);
+        this.postRequestProcessers.add(this.browserRequestProcesser);
     }
 
 

@@ -16,14 +16,15 @@
     ] },
     { name: '看视频', items: [
       { tab: 'video', label: '视频直播', icon: 'VideoCamera' },
-      { tab: 'movie', label: '影视仓', icon: 'Film' }
+      { tab: 'movie', label: '影视仓', icon: 'Film' },
+      { tab: 'browser', label: '网页视频', icon: 'Link' }
     ] },
     { name: '管理', items: [
       { tab: 'app', label: '应用管理', icon: 'Grid' },
       { tab: 'file', label: '文件管理', icon: 'Folder' }
     ] }
   ];
-  var VALID_TABS = ['controls', 'touchpad', 'video', 'movie', 'app', 'file'];
+  var VALID_TABS = ['controls', 'touchpad', 'video', 'movie', 'browser', 'app', 'file'];
 
   var AppRoot = Vue.defineComponent({
     name: 'TvAppRoot',
@@ -133,7 +134,7 @@
     var pages = global.tvPages || {};
     var map = {
       'page-controls': 'ControlsPage', 'page-touchpad': 'TouchpadPage', 'page-app': 'AppPage',
-      'page-file': 'FilePage', 'page-video': 'VideoPage', 'page-movie': 'MoviePage'
+      'page-file': 'FilePage', 'page-video': 'VideoPage', 'page-movie': 'MoviePage', 'page-browser': 'BrowserPage'
     };
     Object.keys(map).forEach(function (tag) {
       var comp = pages[map[tag]];

@@ -322,3 +322,71 @@ _Locked — by Claude + 用户（用户需求：“影视仓可能会存在多�
 
 ## Out of scope
 - 电视端播单列表 UI 接入自定义剧集、跨线路连播、自动跳过失效集、Web 端连播开关、系统播放器连播。
+
+# Plan: 网页视频功能（电视端 WebView 频道直达 + Web 面板管理 + 账号登录 + 连播）
+_Locked via grill — by Claude + user（需求链 @2336@→@2403@ + @2410@ 登录 + @2421@ 命名/连播；oracle Round1 REVISE 意见已全部采纳）
+
+> 命名说明：菜单定名「网页视频」（用户在命名选项确认前默认使用，确认后仅改前端文案，无结构影响）。
+
+## Goal
+在 TVRemoteIME 新增「网页视频」能力：手机 Web 面板提供频道菜单（内置 utao tv.json 纯数据：34 分组/808 频道官方直播 URL）+ 搜索 + 自定义配置（分组/频道增删改；每频道可选「自定义自动播放 JS」「登录页 loginUrl」）+ 任意网址打开；点击频道 → 电视端 BrowserActivity（系统 WebView）打开网页并自动全屏播放；播放中按 **MENU 菜单键** 侧边滑出频道列表（方向键选、OK 切台、返回收起）；返回键退出；电视端无首页，重开只能走 Web 端。登录支持：扫码登录入口（loginUrl）+ Cookie 同步/清除接口 + WebView 登录态持久化。连播分两期（见「连播规划」）。
+
+## Approach
+1. **数据与接口（新建 server/BrowserRequestProcesser.java，GET+POST 注册进 RemoteServer；实例级 synchronized(this) 保护全部 menu 读写）**
+   - 菜单文件：`getFilesDir()/browser_menu.json`。**磁盘 schema：`{version:1, updated:<服务端时间戳>, data:[{tag,name,vods:[{name,url,js?,loginUrl?,autoNextSelector?}]}]}`**；内置种子文件 `R.raw.browser_channels` 为 utao tv.json 原始 `{data:[...]}`，GET 首次种子化时**由服务端补齐 version/updated** 再落盘。
+   - GET /browser/menu：文件不存在→读种子→补 version/updated→原子写→返回；存在→直接返回。
+   - POST /browser/menu {menu:<json 字符串>}：**请求体总大小上限 4MB（超限返回中文错误，不再解析）**；校验 JSON（data/tag/vods 结构、tag+name 非空、每频道 name+url 必填、url/loginUrl 仅 http/https 且 ≤2048、js≤16KB、autoNextSelector≤256 且不得含引号/反斜杠/`<`/`>`/换行（防破坏选择器与 JS 字符串）、频道总数≤3000）；**忽略客户端提交的 version/updated，落盘时服务端生成**；原子写（tmp+rename）；返回 {code:'ok',msg}。
+   - POST /browser/open {name,url,autoNext?}：与 menu 共用统一校验工具（validateUrl：http/https+≤2048；validateName：非空+≤100）；autoNext 可选布尔（"true"/"false"，缺省 true）随 Intent extra 传给 BrowserActivity；Intent（FLAG_ACTIVITY_NEW_TASK，extra name/url/autoNext）拉起 BrowserActivity → ok/error:中文。
+   - POST /browser/cookie {url,cookie}：url 走 validateUrl；cookie 形如 `k=v; k2=v2`——**按第一个 `=` 拆分，键与值均不得含 `;`/`\r`/`\n`（禁止注入 Domain/Path 等属性段）**，逐条 `CookieManager.getInstance().setCookie(origin(url), "k=v")`；**设置完立即 `CookieManager.getInstance().flush()`（不依赖 Activity 生命周期）**；返回 ok/error:中文。
+   - POST /browser/cookieClear {url}：对 origin 执行清 Cookie（遍历该域 Cookie 或 setCookie `k=;Max-Age=0` 风格清除）+ flush；前端配置页提供「清除登录态」按钮（登出/换账号用）。
+2. **电视端 BrowserActivity（新建 com.android.tvremoteime.browser.BrowserActivity，代码构建 UI，无 layout xml）**
+   - 全屏横屏 + FLAG_KEEP_SCREEN_ON；**根布局 FrameLayout 三层：WebView（底）→ customViewContainer（全屏视频层，中）→ 抽屉 LinearLayout（顶，z 序最高，保证全屏播放时抽屉仍可见）**。
+   - WebView 设置：JS、DOM Storage、mixed content 兼容模式、`setMediaPlaybackRequiresUserGesture(false)`、手机 UA、禁缩放；WebChromeClient onShowCustomView/onHideCustomView 管理全屏视频（保存回调引用）；onPermissionRequest 一律 deny；**onRenderProcessGone 兜底：销毁并重建 WebView（或 finish），避免渲染进程崩溃连带杀掉宿主 IME 进程**。
+   - **launchMode=singleTop + 重写 onNewIntent**：Activity 已在前台时再次 /browser/open → onNewIntent 读 extras → 先退出全屏（调用已保存 onHideCustomView）→ loadUrl 新地址；避免 singleTask 下新频道静默失效。
+   - WebViewClient.onPageFinished：注入自动播放 JS——频道条目带 `js` 用自定义 JS（外层 try/catch），否则内置通用自动播放（querySelectorAll('video') 逐个 play() + play/canplay 事件重试 + 阻止 pause）；切台（loadUrl/onNewIntent）后重新注入。**Activity 维护轻量历史栈（频道 url ↔ loginUrl）：BACK 在栈非空时回退上一页（扫码完成可返回原频道），栈空时退出 Activity**。
+   - 按键：MENU(82)/TAB 切换抽屉（**抽屉置顶层，全屏播放中也可弹出；切台前先退全屏再 loadUrl**）；抽屉开：DPAD 移动高亮（线性列表，当前频道按 url 高亮）、OK 切台、BACK 收起；抽屉关：BACK 走历史栈回退→栈空退出。
+   - 登录态持久化：CookieManager setAcceptCookie(true)；**三方 Cookie 默认关闭**，从 loginUrl 进入登录页期间保持开启（含 OAuth/验证码跨域跳转），BACK 返回后恢复关闭（降低任意 JS 注入读取跨站 Cookie 的残余风险）；onPause/onDestroy flush()。
+   - Manifest：BrowserActivity（exported=false、landscape、launchMode=singleTop）。
+3. **前端 Web 面板「网页视频」页（新建 page_browser.js，导航名「网页视频」）**
+   - 视图 1「频道」：左侧分组导航（tag）+ 右侧频道按钮网格 + 搜索框（跨分组过滤，**渲染上限 200 条 + "共 N 条"提示，防 808 条全量渲染卡顿**）+ 「打开网址」行；点频道/网址 → POST /browser/open；配置了 loginUrl 的频道显示「登录」入口（打开登录页扫码）。
+   - 视图 2「配置」：分组列表（新增/重命名/删除），分组内频道表（name/url/js/loginUrl/autoNextSelector 五字段，新增/编辑/删除），「清除登录态」按钮 → POST /browser/cookieClear；保存 → POST /browser/menu。
+   - 视图 3「Cookie 同步」：url + cookie 粘贴框 → POST /browser/cookie（提示从电脑浏览器 F12 复制；格式 k=v; k2=v2）。
+   - app_shell.js：导航新增「网页视频」（归入「看视频」分组）+ page-browser 组件注册；app_api.js urls 增加 browserMenu/browserOpen/browserCookie/browserCookieClear。
+4. **内置数据**：`/workspace/TVRemoteIME/utao/web/tv-web/js/cctv/tv.json`（87KB 纯数据，34 分组/808 频道，vods 仅 name/url）原样拷贝为 `IMEService/src/main/res/raw/browser_channels.json`（实施时核对 utao LICENSE 条款后落注释；仅复用数据，代码自研不照搬 tv-web）。
+5. **验证**：javac 子集编译；node --check；mock+playwright 渲染与交互冒烟 + 截图；电视实测（Web 点频道→电视打开；MENU 抽屉切台；再次 open 切台（onNewIntent）；扫码登录；清除登录态）。
+
+## 连播规划（网页视频功能内的「自动播下一集」，自研）
+**utao 调研结论（已核实代码）**：utao **没有自动连播**——`detailBase.js:32-36` 只有手动「下一集」按钮（`#tv-next`，点击 `_ctrl.next()` → xjChoose 下一项），全目录无 `video ended` 监听（`common.js` 仅有缓冲卡顿检测）；自动播放仅指 `video.play()` 起播（BaseActivity `setMediaPlaybackRequiresUserGesture(false)`）。→ utao 只能参考其“剧集列表/下一集”的页面交互，**自动连播需自研**。
+
+**范围：仅本功能（BrowserActivity 里的网页视频），与影视仓连播无关（影视仓任务十一连播保持不变）。**
+
+1. **触发与判定**（注入 JS 统一处理，对所有网页生效）：
+   - 监听页面内 `<video>` 的 `ended` 事件（同源 iframe 递归绑定；**跨域 iframe 的 video 事件与 DOM 均不可得，自定义 js 同样无法跨源，此类页面连播不可用**——仅当顶层页存在下一集入口时可由顶层启发式兜底）。
+   - 播完时若当前 URL 属于“剧集页”则执行下一集：**顺序尝试** ① 频道配置的 `autoNextSelector`（可选 CSS 选择器，用户/适配 js 提供）→ ② 通用启发式：按优先级匹配页面中可点击元素（button/a/带 onclick 的 div，取第一个可见且未禁用的）文本：先 `下一集|下集|next episode`，再 `下一期|下一回|next`，最后才 `下一`；**显式排除 `下一页|next page`（分页按钮误触）**，`click()` → ③ 若页面 URL 是平台剧集序号格式（如 `.../play/123-2-3.html` 末尾数字递增、`?episode=2` 等）则改写 URL 数字 +1 后 `location.href` 跳转。
+   - 找不到下一集入口（单集/直播/非剧集页）→ 不动作（停留当前页，不退出）。
+   - 防误触：同一页面 `ended` 只触发一次下一集尝试；点击/跳转后 5 秒内不重复触发；页面切换（loadUrl/onPageFinished）后重置状态。
+2. **开关**：Web 端「网页视频」页顶部「自动连播下一集」复选框（默认开），由前端 localStorage 持有；`POST /browser/open` 增加 `autoNext` 参数透传到 BrowserActivity，切换频道（MENU 抽屉）时沿用当前开关状态（Activity 成员变量）。**开关变更自下次 /browser/open 起生效**（不新增端点）。
+3. **自定义 js 优先**：频道配置了 `js` 时，由该 js 自行决定是否处理连播（注入的内置连播逻辑仅在**未配置 js** 时启用；配置了 js 的频道可通过自定义 js 调用内置辅助函数 `window.__tvBrowser.next()` 或自行实现）。
+4. **Phase 2 增强（可选）**：平台级「剧集列表抓取」（如解析页面 JSON 拿下一集 URL）+ 自定义频道条目增加 `nextUrl` 模板/适配字段；仅作为后续扩展，不纳入本期。
+5. **验证**：mock 页面（含 `<video>` 播完触发 + 「下一集」按钮/URL 序号两种场景）playwright 验证；javac 子集编译；电视实测（播放一集到结尾自动切下一集；直播频道播完不跳）。
+
+## Key decisions & tradeoffs
+
+- **菜单数据复用 utao tv.json 纯数据**（GPL 数据无传染，实施时核对 LICENSE）；代码全部自研，不照搬 tv-web（用户明确要求 @2378@）。
+- **菜单命名「网页视频」**（用户确认前默认；改文案不影响结构）。
+- **侧边栏呼出键 = MENU**（用户选定 @2403@）；BACK 优先级：抽屉开→收抽屉；抽屉关→历史栈回退→栈空退出。
+- **自动播放**：默认内置通用 JS（video.play()+全屏适配）；频道级 `js` 覆盖；配置了 js 的频道不启用内置连播（可调 `window.__tvBrowser.next()`）。
+- **登录三通道**：loginUrl 扫码入口（推荐）+ /browser/cookie 同步 + 手动输入（现有输入遥控/触摸板，零开发）；登录态 Cookie+DOM Storage 持久化 + /browser/cookieClear 清除通道。
+- **电视端无首页、无入口**（用户需求 @2398@：重开只能走 Web 端）。
+
+## Risks / open questions
+
+- **残余风险（已声明）**：LAN 任意客户端可通过自定义 `js` 在电视 WebView 执行任意脚本（读取已登录页面的非 HttpOnly Cookie/DOM Storage）——项目约定不引入鉴权（@714@），此风险与 /play /file 等现有攻击面同级，仅在文档记录；三方 Cookie 默认关闭、loginUrl 登录期间开启缩小暴露面。
+- 平台手机网页版可能检测 WebView/风控（扫码登录最稳；HttpOnly Cookie 无法经 setCookie 注入——属平台/浏览器限制，Cookie 同步仅覆盖非 HttpOnly 字段）。
+- 网页视频全屏依赖平台页面（onShowCustomView 兜底；电视端 webkitEnterFullscreen 不一定可用）；跨域 iframe 连播不可用（见连播规划）。
+- WebView 渲染进程崩溃已有 onRenderProcessGone 兜底，但重建期间黑屏属预期。
+
+## Out of scope
+
+- 电视端首页宫格/焦点引擎；逐平台深度适配脚本（选集/清晰度遥控操作，以自定义 js 机制承载）；X5 内核；播放历史/收藏。
+- 连播 Phase 2 增强（平台剧集列表抓取/nextUrl 模板）不纳入本期。
