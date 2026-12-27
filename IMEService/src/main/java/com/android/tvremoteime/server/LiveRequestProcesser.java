@@ -355,8 +355,12 @@ public class LiveRequestProcesser implements RequestProcesser {
                     }
                 }
                 // 原子保存整个缓存对象：保留 subscriptions/removedUrls 等顶层字段
-                oldCache.put("list", list);
-                oldCache.put("lastUpdated", System.currentTimeMillis());
+                try {
+                    oldCache.put("list", list);
+                    oldCache.put("lastUpdated", System.currentTimeMillis());
+                } catch (JSONException je) {
+                    Log.w(TAG, "更新直播源缓存字段失败", je);
+                }
                 saveCacheObject(oldCache);
             } else {
                 saveSourcesCache(list, System.currentTimeMillis());
