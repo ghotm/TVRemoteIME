@@ -152,6 +152,12 @@
         catch (e) { return { data: [] }; }
       }
       function enterConfig() {
+        // 菜单未加载完成时禁止进入配置，避免把未加载的空菜单保存回去清空内置频道
+        if (!menuLoaded.value) {
+          api.toast.warn('频道菜单尚未加载完成，请稍候再进入配置');
+          loadMenu();
+          return;
+        }
         configDraft.value = cloneMenu();
         view.value = 'config';
       }
@@ -175,6 +181,10 @@
         if (g && g.vods) g.vods.splice(vi, 1);
       }
       function saveConfig() {
+        if (!menuLoaded.value) {
+          api.toast.warn('频道菜单尚未加载完成，已取消保存（避免清空内置频道）');
+          return;
+        }
         saveBusy.value = true;
         api.post(api.urls.browserMenu, { menu: JSON.stringify({ data: configDraft.value.data }) }, { timeout: 60000 }).then(function (d) {
           saveBusy.value = false;
@@ -277,7 +287,7 @@
       '      <template v-else>' +
       '        <div class="tv-browser-layout tv-mt">' +
       '          <div class="tv-browser-groups" role="tablist" aria-label="频道分组">' +
-      '            <button type="button" v-for="g in groups" :key="g.tag" class="tv-browser-group-btn" :class="{ active: activeGroup && activeGroup.tag === g.tag }" @click="selectTag(g.tag)">' +
+      '            <button type="button" v-for="(g, gi) in groups" :key="g.tag + \'-\' + gi" class="tv-browser-group-btn" :class="{ active: activeGroup && activeGroup.tag === g.tag }" @click="selectTag(g.tag)">' +
       '              <span class="tv-browser-group-name">{{ g.name }}</span>' +
       '              <span class="tv-browser-group-count">{{ (g.vods || []).length }}</span>' +
       '            </button>' +

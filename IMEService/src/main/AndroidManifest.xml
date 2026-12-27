@@ -116,7 +116,7 @@
         <!-- 网页视频：Web 端点击频道后打开网页并自动全屏播放；MENU 侧边切台 -->
         <activity
             android:name="com.android.tvremoteime.browser.BrowserActivity"
-            android:configChanges="orientation|keyboardHidden|screenSize|keyboard"
+            android:configChanges="orientation|keyboardHidden|screenSize|keyboard|smallestScreenSize|screenLayout|uiMode"
             android:exported="false"
             android:label="@string/app_name"
             android:launchMode="singleTop"

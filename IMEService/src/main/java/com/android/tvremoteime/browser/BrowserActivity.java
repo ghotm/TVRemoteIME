@@ -72,7 +72,6 @@ public class BrowserActivity extends Activity {
 
     /** 登录页上下文：从 loginUrl 进入后保持第三方 Cookie 开启，直到返回。 */
     private boolean loginMode = false;
-    private String loginReturnUrl = "";
 
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean isFullscreenCustom = false;
@@ -154,6 +153,7 @@ public class BrowserActivity extends Activity {
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
         ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
         ws.setGeolocationEnabled(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
@@ -228,7 +228,9 @@ public class BrowserActivity extends Activity {
         customViewContainer.removeAllViews();
         customViewContainer.setVisibility(View.GONE);
         isFullscreenCustom = false;
+        customViewCallback = null;
         createWebView();
+        applyThirdPartyCookies(loginMode);
         if (!TextUtils.isEmpty(currentUrl)) {
             webView.loadUrl(currentUrl);
         }
@@ -365,10 +367,10 @@ public class BrowserActivity extends Activity {
             loadChannels();
             buildDrawer();
         }
-        // 当前播放的频道高亮
+        // 当前播放的频道高亮（兼容重定向后的 URL）
         drawerSelected = -1;
         for (int i = 0; i < drawerItems.size(); i++) {
-            if (drawerItems.get(i).url.equals(currentUrl)) {
+            if (matchesChannel(currentUrl, drawerItems.get(i).url)) {
                 drawerSelected = i;
                 break;
             }
@@ -409,66 +411,71 @@ public class BrowserActivity extends Activity {
         }
         currentUrl = url;
         // 当前频道名（用于从抽屉/配置匹配 autoNextSelector 等）
-        String name = "";
-        for (ChannelItem it : drawerItems) {
-            if (it.url.equals(url)) {
-                name = it.name;
-                break;
-            }
-        }
-        currentName = name;
+        ChannelItem ch = findChannel(url);
+        currentName = ch != null ? ch.name : "";
         if (webView != null) {
             webView.loadUrl(url);
         }
     }
 
-    private String selectorForUrl(String url) {
+    /** 频道匹配：精确相等，或同源且一方路径是另一方前缀（兼容登录/重定向后的 URL 变化）。 */
+    private ChannelItem findChannel(String pageUrl) {
+        if (TextUtils.isEmpty(pageUrl)) return null;
         for (ChannelItem it : drawerItems) {
-            if (it.url.equals(url)) {
-                return it.selector;
-            }
+            if (matchesChannel(pageUrl, it.url)) return it;
         }
-        return "";
+        return null;
+    }
+
+    private static String stripTrailingSlash(String s) {
+        String t = s == null ? "" : s.trim();
+        while (t.endsWith("/") && t.length() > 1) {
+            t = t.substring(0, t.length() - 1);
+        }
+        return t;
+    }
+
+    private static boolean matchesChannel(String pageUrl, String channelUrl) {
+        String p = stripTrailingSlash(pageUrl);
+        String c = stripTrailingSlash(channelUrl);
+        if (p.isEmpty() || c.isEmpty()) return false;
+        if (p.equals(c)) return true;
+        if (!sameOrigin(p, c)) return false;
+        return p.startsWith(c) || c.startsWith(p);
+    }
+
+    private String selectorForUrl(String url) {
+        ChannelItem it = findChannel(url);
+        return it != null ? it.selector : "";
     }
 
     private boolean hasCustomJs(String url) {
-        for (ChannelItem it : drawerItems) {
-            if (it.url.equals(url)) {
-                return it.customJs != null && !it.customJs.isEmpty();
-            }
-        }
-        return false;
+        ChannelItem it = findChannel(url);
+        return it != null && it.customJs != null && !it.customJs.isEmpty();
     }
 
     private String customJsForUrl(String url) {
-        for (ChannelItem it : drawerItems) {
-            if (it.url.equals(url)) {
-                return it.customJs;
-            }
-        }
-        return "";
+        ChannelItem it = findChannel(url);
+        return it != null ? it.customJs : "";
     }
 
-    /** 判断当前 URL 是否属于某频道配置的 loginUrl（同域）→ 登录期间开启第三方 Cookie。 */
+    /** 判断当前 URL 是否属于某频道配置的 loginUrl（同源且路径前缀一致）→ 登录期间开启第三方 Cookie。 */
     private void updateLoginMode(String url) {
         boolean inLogin = false;
-        String loginOrigin = null;
         for (ChannelItem it : drawerItems) {
-            if (!it.loginUrl.isEmpty() && sameOrigin(url, it.loginUrl)) {
+            if (!it.loginUrl.isEmpty() && matchesLogin(url, it.loginUrl)) {
                 inLogin = true;
-                loginOrigin = it.loginUrl;
                 break;
             }
         }
         if (inLogin) {
             loginMode = true;
-            loginReturnUrl = loginOrigin;
             applyThirdPartyCookies(true);
         } else if (loginMode) {
             // 仍处于登录流程的跨域跳转（OAuth/验证码）时保持开启；仅当回到原频道时关闭
             boolean isChannel = false;
             for (ChannelItem it : drawerItems) {
-                if (it.url.equals(url)) {
+                if (matchesChannel(url, it.url)) {
                     isChannel = true;
                     break;
                 }
@@ -477,6 +484,27 @@ public class BrowserActivity extends Activity {
                 loginMode = false;
                 applyThirdPartyCookies(false);
             }
+        }
+    }
+
+    /**
+     * 登录页判定（比同源更精确）：同源且满足其一——
+     * loginUrl 未指定路径（仅域）或当前页路径以 loginUrl 路径开头（如 /login、/passport/...）。
+     * 避免与登录页同域的普通频道页被误判为登录页。
+     */
+    private static boolean matchesLogin(String pageUrl, String loginUrl) {
+        if (!sameOrigin(pageUrl, loginUrl)) {
+            return false;
+        }
+        try {
+            String lp = Uri.parse(loginUrl).getPath();
+            String pp = Uri.parse(pageUrl).getPath();
+            if (lp == null || lp.isEmpty() || "/".equals(lp)) {
+                return true;
+            }
+            return pp != null && pp.startsWith(lp);
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -504,11 +532,14 @@ public class BrowserActivity extends Activity {
     private void injectPageScripts(String url) {
         if (webView == null) return;
         updateLoginMode(url);
+        ChannelItem ch = findChannel(url);
         String js;
-        if (hasCustomJs(url)) {
-            js = buildCustomJsWrapper(customJsForUrl(url));
+        if (ch != null && ch.customJs != null && !ch.customJs.isEmpty()) {
+            // 配置了自定义 js 的频道：先注入「连播辅助」helper（仅 next()/工具函数，不含自动播放），
+            // 再执行用户 js，保证 window.__tvBrowser 在自定义脚本中可用
+            js = buildCustomJsWrapper(ch.customJs, ch.selector);
         } else {
-            js = buildAutoPlayAndNextJs(autoNext, selectorForUrl(url));
+            js = buildAutoPlayAndNextJs(autoNext, ch != null ? ch.selector : "");
         }
         try {
             webView.evaluateJavascript(js, null);
@@ -517,14 +548,53 @@ public class BrowserActivity extends Activity {
         }
     }
 
-    private static String buildCustomJsWrapper(String customJs) {
-        return "(function(){try{\n" + customJs + "\n}catch(e){console.log('TVBrowser custom js error',e);}})();";
+    /** 连播辅助函数块（不含自动播放）：供自定义 js 频道使用 window.__tvBrowser.next()。 */
+    private static String buildHelperJs(String selector) {
+        String sel = selector == null ? "" : selector;
+        return "(function(){\n"
+                + "if(window.__tvBrowserHelper){return;}window.__tvBrowserHelper=true;\n"
+                + "var SEL=" + JSONObject.quote(sel) + ";\n"
+                + "var lastNextAt=0;\n"
+                + "function visible(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}catch(e){return false;}}\n"
+                + "function clickNextByText(){\n"
+                + "  var sel='button,a,[role=button],div,span,li';\n"
+                + "  var re1=/下一集|下集|next\\s*episode/i;\n"
+                + "  var re2=/下一期|下一回|下一集|下集/i;\n"
+                + "  var re3=/^\\s*next\\s*$/i;\n"
+                + "  var bad=/下一页|next\\s*page/i;\n"
+                + "  var els=document.querySelectorAll(sel);\n"
+                + "  for(var i=0;i<els.length;i++){var el=els[i];var t=(el.innerText||el.textContent||'').trim();if(!t||t.length>20)continue;if(bad.test(t))continue;\n"
+                + "    if(re1.test(t)||re2.test(t)||re3.test(t)){if(visible(el)&&!el.disabled){el.click();return true;}}\n"
+                + "  }\n"
+                + "  return false;\n"
+                + "}\n"
+                + "function nextUrlIncrement(){\n"
+                + "  var href=location.href;\n"
+                + "  var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);\n"
+                + "  if(qm){var n=parseInt(qm[2],10);if(n>0&&n<100000){try{location.href=href.replace(qm[0],qm[1]+(n+1)+qm[3]);return true;}catch(e){}}}\n"
+                + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
+                + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return true;}catch(e){}}}\n"
+                + "  return false;\n"
+                + "}\n"
+                + "function next(){\n"
+                + "  var now=Date.now();if(now-lastNextAt<5000)return;lastNextAt=now;\n"
+                + "  if(SEL){try{var e=document.querySelector(SEL);if(e&&visible(e)){e.click();return;}}catch(e){}}\n"
+                + "  if(clickNextByText())return;\n"
+                + "  nextUrlIncrement();\n"
+                + "}\n"
+                + "window.__tvBrowser={next:next,visible:visible};\n"
+                + "})();";
+    }
+
+    private static String buildCustomJsWrapper(String customJs, String selector) {
+        return buildHelperJs(selector)
+                + "\n(function(){try{\n" + customJs + "\n}catch(e){console.log('TVBrowser custom js error',e);}})();";
     }
 
     /**
      * 内置通用自动播放 + 连播脚本：
-     * - 自动播放页面内所有 video（play + 事件重试）
-     * - 视频 ended 时若 autoNext：按 autoNextSelector → 通用启发式「下一集」按钮 → URL 序号递增 尝试下一集
+     * - 自动播放页面内所有 video（play + canplay 重试 + pause 抵抗）
+     * - 视频 ended 时若 autoNext：按 autoNextSelector → 通用启发式「下一集」按钮 → 剧集型 URL 递增 尝试下一集
      */
     private static String buildAutoPlayAndNextJs(boolean autoNext, String selector) {
         String sel = selector == null ? "" : selector;
@@ -538,8 +608,11 @@ public class BrowserActivity extends Activity {
                 + "    if(v.__tvHooked)continue;v.__tvHooked=true;\n"
                 + "    try{v.play();}catch(e){}\n"
                 + "    v.addEventListener('canplay',function(){try{v.play();}catch(e){}},{once:false});\n"
-                + "    v.addEventListener('play',function(){},false);\n"
                 + "    v.addEventListener('ended',function(){onEnded();},false);\n"
+                + "    v.addEventListener('pause',function(){\n"
+                + "      if(v.ended)return;\n"
+                + "      setTimeout(function(){try{if(v.paused&&!v.ended)v.play();}catch(e){}},300);\n"
+                + "    },false);\n"
                 + "  }}catch(e){}\n"
                 + "}\n"
                 + "function onEnded(){\n"
@@ -563,14 +636,16 @@ public class BrowserActivity extends Activity {
                 + "function next(){\n"
                 + "  if(SEL){try{var e=document.querySelector(SEL);if(e&&visible(e)){e.click();return;}}catch(e){}}\n"
                 + "  if(clickNextByText())return;\n"
+                + "  // URL 递增仅对剧集型地址生效（ep/episode/e= 参数或 -数字.html），避免误跳任意末尾数字的 URL\n"
                 + "  var href=location.href;\n"
-                + "  var m=href.match(/(.*?)(\\d+)(\\D*)$/);\n"
-                + "  if(m&&m[2]){var n=parseInt(m[2],10);if(n>0&&n<100000){try{location.href=m[1]+(n+1)+m[3];return;}catch(e){}}}\n"
+                + "  var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);\n"
+                + "  if(qm){var n=parseInt(qm[2],10);if(n>0&&n<100000){try{location.href=href.replace(qm[0],qm[1]+(n+1)+qm[3]);return;}catch(e){}}}\n"
+                + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
+                + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return;}catch(e){}}}\n"
                 + "}\n"
                 + "window.__tvBrowser={next:next,playAll:playAll};\n"
                 + "playAll();\n"
                 + "var iv=setInterval(function(){playAll();},1500);\n"
-                + "setTimeout(function(){clearInterval(iv);},60000);\n"
                 + "})();";
     }
 
@@ -599,7 +674,10 @@ public class BrowserActivity extends Activity {
         int keyCode = event.getKeyCode();
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_TAB) {
-                toggleDrawer();
+                // 长按会连续触发 ACTION_DOWN，getRepeatCount()>0 时忽略，避免抽屉反复翻转
+                if (event.getRepeatCount() == 0) {
+                    toggleDrawer();
+                }
                 return true;
             }
             if (drawerOpen) {

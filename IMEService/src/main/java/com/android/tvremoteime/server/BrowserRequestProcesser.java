@@ -2,6 +2,7 @@ package com.android.tvremoteime.server;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.util.Log;
 import android.webkit.CookieManager;
 
@@ -106,7 +107,9 @@ public class BrowserRequestProcesser implements RequestProcesser {
             if (seeded == null) {
                 return errorJson("内置频道数据读取失败").toString();
             }
-            saveMenuFile(seeded);
+            if (!saveMenuFile(seeded)) {
+                Log.e(TAG, "写入内置频道种子失败");
+            }
             return seeded.toString();
         }
     }
@@ -208,8 +211,12 @@ public class BrowserRequestProcesser implements RequestProcesser {
         toSave.put("version", 1);
         toSave.put("updated", System.currentTimeMillis());
         toSave.put("data", data);
+        boolean saved;
         synchronized (this) {
-            saveMenuFile(toSave);
+            saved = saveMenuFile(toSave);
+        }
+        if (!saved) {
+            return errorJson("保存失败：无法写入频道文件").toString();
         }
         return messageJson("ok", "已保存 " + totalChannels + " 个频道").toString();
     }
@@ -257,7 +264,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
         }
     }
 
-    private void saveMenuFile(JSONObject obj) {
+    private boolean saveMenuFile(JSONObject obj) {
         File tmp = new File(menuFile.getParentFile(), menuFile.getName() + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -266,9 +273,12 @@ public class BrowserRequestProcesser implements RequestProcesser {
             }
             if (!tmp.renameTo(menuFile)) {
                 Log.e(TAG, "保存菜单失败：重命名临时文件失败");
+                return false;
             }
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "保存菜单失败", e);
+            return false;
         }
     }
 
@@ -360,6 +370,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
         }
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
+        String host = Uri.parse(origin).getHost();
         String existing = cm.getCookie(origin);
         int removed = 0;
         if (existing != null && !existing.isEmpty()) {
@@ -369,7 +380,15 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 if (eq > 0) {
                     String key = part.substring(0, eq).trim();
                     if (!key.isEmpty()) {
+                        // 仅 Max-Age=0 删不掉带 Domain 属性的 Cookie，需按域分别清除
                         cm.setCookie(origin, key + "=; Max-Age=0");
+                        cm.setCookie(origin, key + "=; Max-Age=0; Path=/");
+                        if (host != null && !host.isEmpty()) {
+                            cm.setCookie(origin, key + "=; Max-Age=0; Path=/; Domain=" + host);
+                            if (!host.startsWith(".")) {
+                                cm.setCookie(origin, key + "=; Max-Age=0; Path=/; Domain=." + host);
+                            }
+                        }
                         removed++;
                     }
                 }
