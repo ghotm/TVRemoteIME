@@ -7,7 +7,7 @@
   var api = global.tvApi;
   var UI = global.tvUi;
   var store = api.store;
-  var ref = Vue.ref, computed = Vue.computed, onMounted = Vue.onMounted, onUnmounted = Vue.onUnmounted;
+  var ref = Vue.ref, computed = Vue.computed, onMounted = Vue.onMounted, onUnmounted = Vue.onUnmounted, nextTick = Vue.nextTick;
 
   var URL_RE = /^(https?|rtmps?|mms|ftp|thunder|ed2k):\/\//i;
 
@@ -175,7 +175,13 @@
       }
       function openLive() {
         liveOpen.value = !liveOpen.value;
-        if (liveOpen.value) loadLive(false);
+        if (liveOpen.value) {
+          loadLive(false);
+          nextTick(function () {
+            var el = document.getElementById('tvLivePanel');
+            if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+        }
       }
       function toggleLiveCheck(key) {
         var arr = liveChecked.value.slice();
@@ -338,34 +344,7 @@
       '      </div>' +
       '    </template>' +
 
-      '    <div v-if="tvEditing" class="tv-tv-editor">' +
-      '      <el-alert type="info" :closable="false" title="格式：[分组名] 单独一行，下面每行写「频道名=播放地址」；保存后立即生效。"/>' +
-      '      <el-input v-model="tvDraft" type="textarea" :rows="12" class="tv-mt" aria-label="直播源文本"/>' +
-      '      <div class="tv-row tv-row-gap tv-mt">' +
-      '        <tv-action-btn label="保存" icon="Check" type="primary" :loading="tvSaving" @click="saveTV"/>' +
-      '        <tv-action-btn label="取消" icon="Close" @click="cancelEdit"/>' +
-      '      </div>' +
-      '    </div>' +
-
-      '    <template v-else>' +
-      '      <div class="tv-row tv-row-gap tv-mt">' +
-      '        <el-input v-model="tvFilter" size="large" clearable placeholder="搜索频道名，例如：CCTV-1 或 卫视" aria-label="搜索频道"/>' +
-      '        <span class="tv-hint-text">共 {{ tvTotal }} 个源</span>' +
-      '      </div>' +
-      '      <div v-if="tvLoading" class="tv-loading">正在加载频道…</div>' +
-      '      <tv-empty v-else-if="!filteredGroups.length && tvLoadFailed" icon="WarningFilled" text="直播列表加载失败" hint="请检查电视连接后重试"><el-button size="large" @click="loadTV">重新加载</el-button></tv-empty>' +
-      '      <tv-empty v-else-if="!filteredGroups.length" icon="VideoCamera" text="没有电视频道" hint="可点「编辑直播源」手动填写，或点「直播源管理」从网络获取"/>' +
-      '      <div v-else class="tv-channels">' +
-      '        <div v-for="g in filteredGroups" :key="g.name" class="tv-channel">' +
-      '          <div class="tv-channel-name">{{ g.name }}</div>' +
-      '          <div class="tv-channel-sources">' +
-      '            <button type="button" v-for="s in g.urls" :key="g.name + \'|\' + s.url" class="tv-source-btn" @click="playTV(s)" :title="s.url">{{ s.name }}</button>' +
-      '          </div>' +
-      '        </div>' +
-      '      </div>' +
-      '    </template>' +
-
-      '    <div v-if="liveOpen" class="tv-live-panel">' +
+      '    <div v-if="liveOpen" id="tvLivePanel" class="tv-live-panel">' +
       '      <div class="tv-live-head">' +
       '        <div class="tv-live-status">{{ liveStatus }}</div>' +
       '        <div class="tv-row tv-row-gap">' +
@@ -414,6 +393,33 @@
       '        </div>' +
       '      </div>' +
       '    </div>' +
+      '    <div v-if="tvEditing" class="tv-tv-editor">' +
+      '      <el-alert type="info" :closable="false" title="格式：[分组名] 单独一行，下面每行写「频道名=播放地址」；保存后立即生效。"/>' +
+      '      <el-input v-model="tvDraft" type="textarea" :rows="12" class="tv-mt" aria-label="直播源文本"/>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <tv-action-btn label="保存" icon="Check" type="primary" :loading="tvSaving" @click="saveTV"/>' +
+      '        <tv-action-btn label="取消" icon="Close" @click="cancelEdit"/>' +
+      '      </div>' +
+      '    </div>' +
+
+      '    <template v-else>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-input v-model="tvFilter" size="large" clearable placeholder="搜索频道名，例如：CCTV-1 或 卫视" aria-label="搜索频道"/>' +
+      '        <span class="tv-hint-text">共 {{ tvTotal }} 个源</span>' +
+      '      </div>' +
+      '      <div v-if="tvLoading" class="tv-loading">正在加载频道…</div>' +
+      '      <tv-empty v-else-if="!filteredGroups.length && tvLoadFailed" icon="WarningFilled" text="直播列表加载失败" hint="请检查电视连接后重试"><el-button size="large" @click="loadTV">重新加载</el-button></tv-empty>' +
+      '      <tv-empty v-else-if="!filteredGroups.length" icon="VideoCamera" text="没有电视频道" hint="可点「编辑直播源」手动填写，或点「直播源管理」从网络获取"/>' +
+      '      <div v-else class="tv-channels">' +
+      '        <div v-for="g in filteredGroups" :key="g.name" class="tv-channel">' +
+      '          <div class="tv-channel-name">{{ g.name }}</div>' +
+      '          <div class="tv-channel-sources">' +
+      '            <button type="button" v-for="s in g.urls" :key="g.name + \'|\' + s.url" class="tv-source-btn" @click="playTV(s)" :title="s.url">{{ s.name }}</button>' +
+      '          </div>' +
+      '        </div>' +
+      '      </div>' +
+      '    </template>' +
+
       '  </tv-card>' +
       '</div>',
     methods: {
