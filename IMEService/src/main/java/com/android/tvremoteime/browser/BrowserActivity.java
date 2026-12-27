@@ -441,7 +441,16 @@ public class BrowserActivity extends Activity {
         if (p.isEmpty() || c.isEmpty()) return false;
         if (p.equals(c)) return true;
         if (!sameOrigin(p, c)) return false;
-        return p.startsWith(c) || c.startsWith(p);
+        // 前缀匹配必须落在分隔符边界，避免 /live/cctv1 误匹配 /live/cctv10、?id=1 误匹配 ?id=11
+        return pathPrefixMatch(p, c) || pathPrefixMatch(c, p);
+    }
+
+    /** longer 以 prefix 开头且边界字符是分隔符（/ ? # & =）或长度相等。 */
+    private static boolean pathPrefixMatch(String longer, String prefix) {
+        if (!longer.startsWith(prefix)) return false;
+        if (longer.length() == prefix.length()) return true;
+        char n = longer.charAt(prefix.length());
+        return n == '/' || n == '?' || n == '#' || n == '&' || n == '=';
     }
 
     private String selectorForUrl(String url) {
@@ -502,7 +511,12 @@ public class BrowserActivity extends Activity {
             if (lp == null || lp.isEmpty() || "/".equals(lp)) {
                 return true;
             }
-            return pp != null && pp.startsWith(lp);
+            if (pp == null) {
+                return false;
+            }
+            // 路径段边界：/login 不应匹配 /login2、/loginbox
+            String lpSlash = lp.endsWith("/") ? lp : lp + "/";
+            return pp.equals(lp) || pp.startsWith(lpSlash);
         } catch (Exception e) {
             return false;
         }
