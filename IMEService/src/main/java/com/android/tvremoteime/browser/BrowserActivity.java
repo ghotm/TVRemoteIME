@@ -97,6 +97,7 @@ public class BrowserActivity extends Activity {
         String customJs = "";
         String tag;
         String groupName;
+        String category = "";
     }
 
     @Override
@@ -305,6 +306,7 @@ public class BrowserActivity extends Activity {
                     it.customJs = v.optString("js", "");
                     it.tag = tag;
                     it.groupName = gname;
+                    it.category = g.optString("category", "");
                     if (!it.url.isEmpty()) {
                         drawerItems.add(it);
                     }
@@ -319,12 +321,26 @@ public class BrowserActivity extends Activity {
         drawer.removeAllViews();
         drawerViews.clear();
         String lastGroup = null;
+        String lastCategory = null;
         for (int i = 0; i < drawerItems.size(); i++) {
             ChannelItem it = drawerItems.get(i);
+            String cat = it.category == null ? "" : it.category;
+            if (!cat.equals(lastCategory)) {
+                lastCategory = cat;
+                if (!cat.isEmpty()) {
+                    TextView catHeader = new TextView(this);
+                    catHeader.setText(categoryNameOf(cat));
+                    catHeader.setTextColor(0xFF4FC3F7);
+                    catHeader.setTextSize(17);
+                    catHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+                    catHeader.setPadding(dp(16), dp(16), dp(16), dp(4));
+                    drawer.addView(catHeader);
+                }
+            }
             if (!it.groupName.equals(lastGroup)) {
                 lastGroup = it.groupName;
                 TextView header = new TextView(this);
-                header.setText(it.groupName);
+                header.setText(cat.isEmpty() ? it.groupName : cat + " · " + it.groupName);
                 header.setTextColor(0xFF8FB8D8);
                 header.setTextSize(16);
                 header.setPadding(dp(16), dp(12), dp(16), dp(6));
@@ -690,19 +706,10 @@ public class BrowserActivity extends Activity {
                 + "  }\n"
                 + "  return false;\n"
                 + "}\n"
-                + "function nextUrlIncrement(){\n"
-                + "  var href=location.href;\n"
-                + "  var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);\n"
-                + "  if(qm){var n=parseInt(qm[2],10);if(n>0&&n<100000){try{location.href=href.replace(qm[0],qm[1]+(n+1)+qm[3]);return true;}catch(e){}}}\n"
-                + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
-                + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return true;}catch(e){}}}\n"
-                + "  return false;\n"
-                + "}\n"
                 + "function next(){\n"
                 + "  var now=Date.now();if(now-lastNextAt<5000)return;lastNextAt=now;\n"
                 + "  if(SEL){try{var e=document.querySelector(SEL);if(e&&visible(e)){e.click();return;}}catch(e){}}\n"
-                + "  if(clickNextByText())return;\n"
-                + "  nextUrlIncrement();\n"
+                + "  clickNextByText();\n"
                 + "}\n"
                 + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
 
@@ -729,7 +736,7 @@ public class BrowserActivity extends Activity {
                 + "  catch(e){}\n"
                 + "  return false;\n"
                 + "}\n"
-                + "function prev(){try{if(clickPrevByText())return;var href=location.href;var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);if(qm){var n=parseInt(qm[2],10);if(n>1){location.href=href.replace(qm[0],qm[1]+(n-1)+qm[3]);return true;}}var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);if(fm){var n2=parseInt(fm[2],10);if(n2>1){location.href=fm[1]+(n2-1)+fm[3];return true;}}}catch(e){}return false;}\n"
+                + "function prev(){try{return clickPrevByText();}catch(e){}return false;}\n"
                 + "function ok(){try{if(clickPlayBtn()){return true;}}catch(e){}return togglePlay();}\n"
                 + "window.__tvBrowser={next:next,visible:visible,fullscreen:fullscreen,togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev,ok:ok};\n"
                 + "})();";
@@ -780,7 +787,7 @@ public class BrowserActivity extends Activity {
                 + "  catch(e){}\n"
                 + "  return false;\n"
                 + "}\n"
-                + "function prev(){try{if(clickPrevByText())return;var href=location.href;var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);if(qm){var n=parseInt(qm[2],10);if(n>1){location.href=href.replace(qm[0],qm[1]+(n-1)+qm[3]);return true;}}var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);if(fm){var n2=parseInt(fm[2],10);if(n2>1){location.href=fm[1]+(n2-1)+fm[3];return true;}}}catch(e){}return false;}\n"
+                + "function prev(){try{return clickPrevByText();}catch(e){}return false;}\n"
                 + "function ok(){try{if(clickPlayBtn()){setTimeout(function(){try{var v=findVideo();if(v){MANUAL_PAUSE=v.paused;}}catch(e){}},400);return true;}}catch(e){}return togglePlay();}\n"
 
                 + "function playAll(){\n"
@@ -816,13 +823,7 @@ public class BrowserActivity extends Activity {
                 + "}\n"
                 + "function next(){\n"
                 + "  if(SEL){try{var e=document.querySelector(SEL);if(e&&visible(e)){e.click();return;}}catch(e){}}\n"
-                + "  if(clickNextByText())return;\n"
-                + "  // URL 递增仅对剧集型地址生效（ep/episode/e= 参数或 -数字.html），避免误跳任意末尾数字的 URL\n"
-                + "  var href=location.href;\n"
-                + "  var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);\n"
-                + "  if(qm){var n=parseInt(qm[2],10);if(n>0&&n<100000){try{location.href=href.replace(qm[0],qm[1]+(n+1)+qm[3]);return;}catch(e){}}}\n"
-                + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
-                + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return;}catch(e){}}}\n"
+                + "  clickNextByText();\n"
                 + "}\n"
                 + "window.__tvBrowser={next:next,playAll:playAll,fullscreen:function(){if(window.__tvFullscreen)window.__tvFullscreen.try();return true;},togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev,ok:ok};\n"
                 + "playAll();\n"
@@ -1082,6 +1083,13 @@ public class BrowserActivity extends Activity {
             }
         } catch (Exception ignored) { }
         super.onDestroy();
+    }
+
+    private static String categoryNameOf(String tag) {
+        if ("live".equals(tag)) return "直播电视";
+        if ("kids".equals(tag)) return "儿童";
+        if ("movie".equals(tag)) return "影视";
+        return tag;
     }
 
     private int dp(int v) {

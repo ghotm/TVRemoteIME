@@ -142,6 +142,16 @@ public class BrowserRequestProcesser implements RequestProcesser {
             if (tag.isEmpty() || gname.isEmpty()) {
                 return errorJson("第 " + (i + 1) + " 个分组缺少 tag 或 name").toString();
             }
+            // 分类（可选）：live=直播电视 / movie=影视 / kids=儿童 / 其它自定义文本，缺省 live
+            String category = g.optString("category", "").trim();
+            if (category.isEmpty()) {
+                g.remove("category");
+            } else {
+                if (category.length() > NAME_MAX_LEN) {
+                    return errorJson("第 " + (i + 1) + " 个分组的分类名过长").toString();
+                }
+                g.put("category", category);
+            }
             if (tag.length() > NAME_MAX_LEN || gname.length() > NAME_MAX_LEN) {
                 return errorJson("分组名称过长").toString();
             }
@@ -206,11 +216,18 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 }
             }
         }
-        // 服务端生成 version/updated，忽略客户端提交值
+        // 服务端生成 version/updated，忽略客户端提交值；categories（分类清单）为可选顶层字段
         JSONObject toSave = new JSONObject();
         toSave.put("version", 1);
         toSave.put("updated", System.currentTimeMillis());
         toSave.put("data", data);
+        JSONArray cats = root.optJSONArray("categories");
+        if (cats != null) {
+            if (cats.length() > 64) {
+                return errorJson("分类数量超过上限（64）").toString();
+            }
+            toSave.put("categories", cats);
+        }
         boolean saved;
         synchronized (this) {
             saved = saveMenuFile(toSave);
