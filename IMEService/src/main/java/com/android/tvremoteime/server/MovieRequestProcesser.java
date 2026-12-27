@@ -57,6 +57,9 @@ public class MovieRequestProcesser implements RequestProcesser {
             "https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String CDN_RESOURCES_URL =
             "https://cdn.jsdelivr.net/gh/laoma2053/awesome-zhuiju-free@main/resources/resources.json";
+    /** 第三备选：GitHub 加速代理前缀（部分网络环境直连 GitHub raw/jsDelivr 均超时时可用）。 */
+    private static final String PROXY_RESOURCES_URL =
+            "https://gh-proxy.com/https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String RESOURCES_CATEGORY_TVBOX = "tvbox_config";
 
     private static final int SEARCH_CONCURRENCY_MAX = 8;
@@ -1514,6 +1517,12 @@ public class MovieRequestProcesser implements RequestProcesser {
         if (TextUtils.isEmpty(rawResources)) {
             try {
                 rawResources = HttpFetcher.fetch(CDN_RESOURCES_URL, null);
+            } catch (Exception ignored) {
+            }
+        }
+        if (TextUtils.isEmpty(rawResources)) {
+            try {
+                rawResources = HttpFetcher.fetch(PROXY_RESOURCES_URL, null);
             } catch (Exception ignored) {
             }
         }

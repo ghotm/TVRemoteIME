@@ -52,6 +52,9 @@ public class LiveRequestProcesser implements RequestProcesser {
             "https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String CDN_RESOURCES_URL =
             "https://cdn.jsdelivr.net/gh/laoma2053/awesome-zhuiju-free@main/resources/resources.json";
+    /** 第三备选：GitHub 加速代理前缀（部分网络环境直连 GitHub raw/jsDelivr 均超时时可用）。 */
+    private static final String PROXY_RESOURCES_URL =
+            "https://gh-proxy.com/https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String RESOURCES_CATEGORY_TVBOX = "tvbox_config";
 
     private static final int CONFIG_TIMEOUT_MS = 6000;
@@ -373,8 +376,13 @@ public class LiveRequestProcesser implements RequestProcesser {
             return HttpFetcher.fetch(RAW_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
         } catch (IOException e) {
             Log.w(TAG, "GitHub raw 拉取 resources.json 失败，改用 CDN", e);
-            return HttpFetcher.fetch(CDN_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
         }
+        try {
+            return HttpFetcher.fetch(CDN_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
+        } catch (IOException e) {
+            Log.w(TAG, "CDN 拉取 resources.json 失败，改用 gh-proxy 加速", e);
+        }
+        return HttpFetcher.fetch(PROXY_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
     }
 
     /**
