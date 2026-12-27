@@ -300,10 +300,17 @@ img { max-width: 100%; }
 .tv-video-url-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
 .tv-speed-item { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; }
 .tv-tv-editor { display: flex; flex-direction: column; }
-.tv-channels { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin-top: 14px; }
-.tv-channel { border: 2px solid var(--c-border); border-radius: var(--r-md); padding: 10px 12px; background: #FBFDFF; }
+.tv-channels { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+/* 每个订阅源（分组）一个块：宽度自适应占满整行，节目单固定高度、超出滚动 */
+.tv-channel {
+	border: 2px solid var(--c-border); border-radius: var(--r-md); padding: 10px 12px; background: #FBFDFF;
+	min-width: 0;
+}
 .tv-channel-name { font-size: 18px; font-weight: 800; color: var(--c-primary-dark); margin-bottom: 8px; }
-.tv-channel-sources { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv-channel-sources {
+	display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start;
+	max-height: 240px; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-right: 4px;
+}
 .tv-source-btn {
 	min-height: 46px; padding: 6px 14px; border-radius: 12px;
 	border: 2px solid #A9D4EC; background: #EAF6FD; color: var(--c-text);
