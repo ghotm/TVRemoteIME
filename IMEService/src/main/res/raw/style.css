@@ -277,7 +277,18 @@ img { max-width: 100%; }
 .tv-file-meta { font-size: 14px; color: var(--c-muted); }
 .tv-file-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 .tv-file-item .tv-action-btn { min-height: 40px; }
-.tv-file-actions { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 2px dashed #8DC4E4; border-radius: var(--r-md); background: #F5FBFF; }
+.tv-file-actions {
+	position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+	z-index: 120; width: max-content; max-width: calc(100vw - 24px);
+	display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center;
+	gap: 8px 10px; padding: 10px 14px;
+	border: 2px solid #8DC4E4; border-radius: 16px; background: #FFFFFF;
+	box-shadow: 0 8px 28px rgba(12, 42, 63, 0.22);
+}
+.tv-file-card.has-selection .tv-file-scroll { padding-bottom: 96px; }
+@media (max-width: 900px) {
+	.tv-file-actions { bottom: calc(82px + env(safe-area-inset-bottom, 0px)); }
+}
 .tv-selected-count { font-size: 16px; font-weight: 700; color: var(--c-primary-dark); }
 .tv-upload-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .tv-upload-progress { margin-top: 10px; }

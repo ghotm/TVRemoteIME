@@ -244,7 +244,7 @@
       '    </template>' +
       '  </tv-page-head>' +
 
-      '  <tv-card class="tv-file-card" padding="14px 14px 10px">' +
+      '  <tv-card class="tv-file-card" :class="{ \'has-selection\': selected.length > 0 }" padding="14px 14px 10px">' +
       '    <div class="tv-file-toolbar">' +
       '      <tv-action-btn v-if="parent !== null" label="返回上一级" icon="ArrowUp" type="primary" @click="goUp"/>' +
       '      <tv-action-btn v-else label="返回上一级" icon="ArrowUp" disabled/>' +
