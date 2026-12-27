@@ -387,6 +387,7 @@ img { max-width: 100%; }
 .tv-source-item.off { opacity: 0.6; }
 .tv-source-info { flex: 1; min-width: 180px; }
 .tv-source-name { font-size: 18px; font-weight: 700; }
+.tv-source-kind { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: #E0F2FE; color: var(--c-primary); font-size: 12px; font-weight: 700; vertical-align: middle; }
 .tv-source-builtin { font-size: 13px; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: var(--c-primary-soft); color: var(--c-primary-dark); }
 .tv-source-api { font-size: 14px; color: var(--c-muted); word-break: break-all; }
 .tv-source-err { font-size: 14px; color: var(--c-warn); word-break: break-all; }

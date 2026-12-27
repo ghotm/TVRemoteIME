@@ -495,13 +495,15 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
             return dedupeSubEntries(out);
         }
-        // 直接配置地址
+        // 直接配置地址：单仓（sites）、多仓（urls）、tvbox 配置（lives[] 或含 type=3 站点的配置）
         try {
             String body = HttpFetcher.fetch(url, null, 8000, 8000);
             if (!TextUtils.isEmpty(body)) {
                 JSONObject cfg = new JSONObject(body);
-                String kind = cfg.optJSONArray("sites") != null ? "single"
-                        : (cfg.optJSONArray("urls") != null ? "multi" : "");
+                String kind = "";
+                if (cfg.optJSONArray("sites") != null) kind = "single";
+                else if (cfg.optJSONArray("urls") != null) kind = "multi";
+                else if (isTvboxConfig(cfg)) kind = "tvbox";
                 if (!kind.isEmpty()) {
                     JSONObject o = new JSONObject();
                     o.put("name", TextUtils.isEmpty(customName) ? url : customName.trim());
@@ -513,6 +515,21 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
         } catch (Exception ignored) { }
         return dedupeSubEntries(out);
+    }
+
+    /** 是否为 tvbox 影视仓配置：含 lives[] 直播源，或 sites[] 中有需要 jar/spider 的 type=3 站点。 */
+    private static boolean isTvboxConfig(JSONObject cfg) {
+        if (cfg == null) return false;
+        JSONArray lives = cfg.optJSONArray("lives");
+        if (lives != null && lives.length() > 0) return true;
+        JSONArray sites = cfg.optJSONArray("sites");
+        if (sites != null) {
+            for (int i = 0; i < sites.length(); i++) {
+                JSONObject site = sites.optJSONObject(i);
+                if (site != null && site.optInt("type", 0) == 3) return true;
+            }
+        }
+        return false;
     }
 
     private static List<JSONObject> dedupeSubEntries(List<JSONObject> in) {
@@ -1276,7 +1293,8 @@ public class MovieRequestProcesser implements RequestProcesser {
 
         // --- ① 锁外扫描：配置收集 → 候选站点提取 ---
         List<ConfigRef> configs = collectConfigs();
-        configs.addAll(collectSubscriptionConfigs(snapshot));
+        List<ConfigRef> subConfigs = collectSubscriptionConfigs(snapshot);
+        configs.addAll(subConfigs);
         List<JSONObject> probing = new ArrayList<>();          // ② 需要探测的对象：现有源 + 候选
         Map<String, JSONObject> candidates = new HashMap<>();  // 真正新增候选：key -> obj
         JSONArray exArr = getSourcesArray(snapshot);
@@ -1288,11 +1306,20 @@ public class MovieRequestProcesser implements RequestProcesser {
         }
         Set<String> removedSet0 = getRemovedApis(snapshot);
         int scannedConfigs = 0;
+        Set<String> scannedSubUrls = new HashSet<>();
+        for (ConfigRef c : subConfigs) {
+            String nu = normalizeUrl(c.url);
+            if (!nu.isEmpty()) scannedSubUrls.add(nu);
+        }
         for (ConfigRef c : configs) {
             if (isRemoved(c.status)) {
                 continue; // 配置级 removed / temporarily_unavailable：跳过
             }
-            scannedConfigs += scanConfigUrl(c.url, c.status, snapshot, removedSet0, candidates, probing, 0);
+            // 已被订阅源（含 tvbox 订阅）覆盖的配置地址不重复扫描
+            if (!c.tvbox && scannedSubUrls.contains(normalizeUrl(c.url))) {
+                continue;
+            }
+            scannedConfigs += scanConfigUrl(c.url, c.status, snapshot, removedSet0, candidates, probing, 0, c.tvbox);
         }
 
         // --- ② 锁外并发探测：刷新 status / lastProbeError（现有源状态不再冻结） ---
@@ -1386,7 +1413,12 @@ public class MovieRequestProcesser implements RequestProcesser {
             if ("false".equalsIgnoreCase(o.optString("enable", "true"))) continue;
             String url = o.optString("url", "");
             if (url.startsWith("http://") || url.startsWith("https://")) {
-                list.add(new ConfigRef(url, "pending"));
+                ConfigRef ref = new ConfigRef(url, "pending");
+                // tvbox 订阅：只抓取该配置本身（含 sites / lives），不按多仓递归展开 urls
+                if ("tvbox".equalsIgnoreCase(o.optString("kind", ""))) {
+                    ref.tvbox = true;
+                }
+                list.add(ref);
             }
         }
         return list;
@@ -1395,12 +1427,17 @@ public class MovieRequestProcesser implements RequestProcesser {
     /** 拉取并扫描一个配置地址（单仓 sites 或多仓 urls 递归一层），返回扫描到含 sites 的配置数。 */
     private int scanConfigUrl(String url, String cfgStatus, JSONObject snapshot, Set<String> removedSet0,
                               Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
+        return scanConfigUrl(url, cfgStatus, snapshot, removedSet0, candidates, probing, depth, false);
+    }
+
+    private int scanConfigUrl(String url, String cfgStatus, JSONObject snapshot, Set<String> removedSet0,
+                              Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox) {
         if (depth > 2 || TextUtils.isEmpty(url)) return 0;
         try {
             String body = HttpFetcher.fetch(url, null, 6000, 6000);
             if (TextUtils.isEmpty(body)) return 0;
             JSONObject config = new JSONObject(body);
-            return scanConfigContent(config, cfgStatus, snapshot, removedSet0, candidates, probing, depth);
+            return scanConfigContent(config, cfgStatus, snapshot, removedSet0, candidates, probing, depth, tvbox);
         } catch (Exception ignored) {
             return 0;
         }
@@ -1408,6 +1445,11 @@ public class MovieRequestProcesser implements RequestProcesser {
 
     private int scanConfigContent(JSONObject config, String cStatus, JSONObject snapshot, Set<String> removedSet0,
                                   Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
+        return scanConfigContent(config, cStatus, snapshot, removedSet0, candidates, probing, depth, false);
+    }
+
+    private int scanConfigContent(JSONObject config, String cStatus, JSONObject snapshot, Set<String> removedSet0,
+                                  Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox) {
         int scanned = 0;
         JSONArray sites = config.optJSONArray("sites");
         if (sites != null) {
@@ -1442,9 +1484,9 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
             return scanned;
         }
-        // 多仓配置：{"urls":[{name,url}, ...]} → 逐个扫描子配置（限 20 个）
+        // 多仓配置：{"urls":[{name,url}, ...]} → 逐个扫描子配置（限 20 个）；tvbox 订阅不展开 urls
         JSONArray urls = config.optJSONArray("urls");
-        if (urls != null) {
+        if (urls != null && !tvbox) {
             int max = Math.min(urls.length(), 20);
             for (int i = 0; i < max; i++) {
                 Object u = urls.opt(i);
@@ -1588,6 +1630,8 @@ public class MovieRequestProcesser implements RequestProcesser {
     private static class ConfigRef {
         final String url;
         final String status;
+        /** 是否为 tvbox 订阅配置：只扫描该配置本身（sites / lives），不按多仓递归展开 urls */
+        boolean tvbox;
 
         ConfigRef(String url, String status) {
             this.url = url;

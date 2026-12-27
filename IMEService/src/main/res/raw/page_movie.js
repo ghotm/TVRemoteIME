@@ -446,10 +446,10 @@
       '    </tv-card>' +
 
       '    <tv-card title="订阅源（多仓 / 单仓）" icon="Link">' +
-      '      <div class="tv-hint-text">填入 GitHub 仓库地址（如 https://github.com/Lightconer/tvbox-ysc-config 或 https://github.com/Zhou-Li-Bin/Tvbox-QingNing）会自动解析其中多仓和单仓订阅；也可直接填单个单仓/多仓 JSON 配置地址。</div>' +
+      '      <div class="tv-hint-text">填入 GitHub 仓库地址（如 https://github.com/Lightconer/tvbox-ysc-config 或 https://github.com/Zhou-Li-Bin/Tvbox-QingNing）会自动解析其中多仓和单仓订阅；也可直接填单个单仓/多仓 JSON 或 tvbox 配置地址（含 sites / lives）。</div>' +
       '      <div class="tv-live-add tv-mt">' +
       '        <el-input v-model="subName" size="large" placeholder="备注名称（可选）" aria-label="订阅名称"/>' +
-      '        <el-input v-model="subUrl" size="large" placeholder="GitHub 仓库地址 或 单仓/多仓 JSON 地址" aria-label="订阅地址"/>' +
+      '        <el-input v-model="subUrl" size="large" placeholder="GitHub 仓库地址 或 单仓/多仓/tvbox JSON 地址" aria-label="订阅地址"/>' +
       '        <el-button size="large" type="primary" :loading="subBusy" @click="addSubscription"><tv-icon name="Plus" :size="18"/> 添加订阅</el-button>' +
       '      </div>' +
       '      <div class="tv-hint-text">{{ subsStatus }}</div>' +
@@ -457,7 +457,7 @@
       '      <div v-else class="tv-source-list tv-mt">' +
       '        <div v-for="sub in subs" :key="sub.key" class="tv-source-item">' +
       '          <div class="tv-source-info">' +
-      '            <div class="tv-source-name">{{ sub.name }}<span class="tv-source-kind">{{ sub.kind === \'multi\' ? \'多仓\' : \'单仓\' }}</span></div>' +
+      '            <div class="tv-source-name">{{ sub.name }}<span class="tv-source-kind">{{ sub.kind === \'multi\' ? \'多仓\' : (sub.kind === \'tvbox\' ? \'tvbox 配置\' : \'单仓\') }}</span></div>' +
       '            <div class="tv-source-api">{{ sub.url }}</div>' +
       '            <div v-if="sub.repo" class="tv-hint-text">来源仓库：{{ sub.repo }}</div>' +
       '          </div>' +
