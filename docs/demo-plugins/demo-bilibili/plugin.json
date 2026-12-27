@@ -1,0 +1,14 @@
+{
+  "id": "demo-bilibili",
+  "name": "示例：哔哩哔哩",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "desc": "脚本插件示例：播放/全屏/选集/清晰度，演示 ctx.request、ctx.dom、ctx.storage 与自动清晰度",
+  "capabilities": ["ok", "fullscreen", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"],
+  "domains": ["api.bilibili.com"],
+  "categories": [{ "tag": "bili", "name": "哔哩哔哩" }],
+  "channels": [
+    { "name": "B站首页", "url": "https://www.bilibili.com", "category": "bili" },
+    { "name": "番剧", "url": "https://www.bilibili.com/anime/", "category": "bili" }
+  ]
+}
