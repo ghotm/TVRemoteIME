@@ -76,6 +76,19 @@ public class BrowserActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean isFullscreenCustom = false;
 
+    /** 由 JS 调用的原生触摸桥：对页面全屏按钮执行真实触摸（授予 user activation）。 */
+    private final class NativeTouchBridge {
+        @android.webkit.JavascriptInterface
+        public void fullscreen() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    dispatchNativeTapOnFullscreenButton();
+                }
+            });
+        }
+    }
+
     private static final class ChannelItem {
         String name;
         String url;
@@ -206,6 +219,7 @@ public class BrowserActivity extends Activity {
             }
         });
 
+        webView.addJavascriptInterface(new NativeTouchBridge(), "__tvNativeTouch");
         webView.setBackgroundColor(Color.BLACK);
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);
@@ -550,8 +564,8 @@ public class BrowserActivity extends Activity {
         String js;
         if (ch != null && ch.customJs != null && !ch.customJs.isEmpty()) {
             // 配置了自定义 js 的频道：先注入「连播辅助」helper（仅 next()/工具函数，不含自动播放），
-            // 再执行用户 js，保证 window.__tvBrowser 在自定义脚本中可用
-            js = buildCustomJsWrapper(ch.customJs, ch.selector);
+            // 再执行用户 js，保证 window.__tvBrowser 在自定义脚本中可用；随后追加自动全屏引擎
+            js = buildCustomJsWrapper(ch.customJs, ch.selector) + "\n" + buildFullscreenEngineJs();
         } else {
             js = buildAutoPlayAndNextJs(autoNext, ch != null ? ch.selector : "");
         }
@@ -561,6 +575,74 @@ public class BrowserActivity extends Activity {
             Log.w(TAG, "注入页面脚本失败", e);
         }
     }
+
+    // ------------------------------------------------------------ 自动全屏引擎（共享）
+
+    /**
+     * 自动全屏脚本块（独立于自动播放）：
+     * - 多次重试尝试（覆盖视频延迟加载/控件延迟出现的网站）
+     * - 步骤：点击页面「全屏」按钮 → requestFullscreen → 真实触摸点击全屏按钮（授予 user activation，
+     *   Chrome 83 WebView 的 requestFullscreen 需要手势）→ CSS 伪全屏兜底
+     * - 仅在 video 就绪后尝试；已处于全屏或用户手动退出全屏（EXITED）后不再强制
+     */
+    private static String buildFullscreenEngineJs() {
+        return "(function(){\n"
+                + "if(window.__tvFullscreenEngine){return;}window.__tvFullscreenEngine=true;\n"
+                + "var attempts=0,MAX_ATTEMPTS=12,EXITED=false,FS_CLICKED=false,CSS_FS=false,lastTry=0,FS_EXIT_INIT=false;\n"
+                + "function visible(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}catch(e){return false;}}\n"
+                + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
+                + "function nativeFs(){try{var n=!!(document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement);if(n)FS_EXIT_INIT=true;return n;}catch(e){return false;}}\n"
+                + "function findFullscreenBtn(){\n"
+                + "  try{var sel='" + FS_BTN_SELECTOR + "';var els=document.querySelectorAll(sel);var best=null,bestScore=-1;\n"
+                + "    for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length>8)continue;\n"
+                + "      var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+t);\n"
+                + "      if(/网页全屏|pagefullscreen|web\\s*full/i.test(hint))continue;\n"
+                + "      var score=1;if(/full/i.test(el.className||'')||/全屏/i.test(t))score=2;\n"
+                + "      if(score>bestScore){bestScore=score;best=el;}}\n"
+                + "    return best;}catch(e){return null;}\n"
+                + "}\n"
+                + "function requestFs(el){\n"
+                + "  try{if(el.requestFullscreen){var p=el.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}\n"
+                + "    if(el.webkitRequestFullscreen){el.webkitRequestFullscreen();return true;}\n"
+                + "    if(el.webkitEnterFullscreen){el.webkitEnterFullscreen();return true;}}catch(e){}\n"
+                + "  return false;\n"
+                + "}\n"
+                + "function cssExit(){try{var els=document.querySelectorAll('[data-tvfs]');for(var i=0;i<els.length;i++){var e=els[i];e.style.cssText=e.__tvfsOld||'';try{delete e.dataset.tvfs;}catch(x){}}document.documentElement.style.overflow='';if(document.body)document.body.style.overflow='';CSS_FS=false;return true;}catch(e){return false;}}\n"
+                + "function cssFakeFullscreen(){\n"
+                + "  try{var v=findVideo();if(!v)return false;var p=v.parentElement;for(var k=0;k<6&&p&&p!==document.body;k++){var c=(p.className||'')+'';if(/player|video|bpx|txp|player-wrap|wrapper|stage|container/i.test(c))break;p=p.parentElement;}\n"
+                + "    var target=(p&&p!==document.body)?p:v;\n"
+                + "    if(target&&target.dataset&&target.dataset.tvfs!=='1'){target.dataset.tvfs='1';target.__tvfsOld=target.getAttribute('style')||'';target.style.cssText=(target.style.cssText+'position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483000!important;background:#000!important;');}\n"
+                + "    document.documentElement.style.overflow='hidden';document.body.style.overflow='hidden';\n"
+                + "    if(v.videoWidth&&v.videoHeight){var s=Math.min((window.innerWidth||1920)/(v.videoWidth||16),(window.innerHeight||1080)/(v.videoHeight||9));v.style.width=Math.round((v.videoWidth||16)*s)+'px';v.style.height=Math.round((v.videoHeight||9)*s)+'px';}\n"
+                + "    CSS_FS=true;return true;}catch(e){return false;}\n"
+                + "}\n"
+                + "function tryFullscreen(){\n"
+                + "  if(EXITED||nativeFs())return;\n"
+                + "  var now=Date.now();if(now-lastTry<1500&&attempts>0)return;lastTry=now;\n"
+                + "  var v=findVideo();if(!v)return;\n"
+                + "  if(!(v.readyState>=2)&&!(v.currentTime>0))return;\n"
+                + "  attempts++;\n"
+                + "  try{if(!FS_CLICKED){var btn=findFullscreenBtn();if(btn){FS_CLICKED=true;btn.click();}}\n"
+                + "    if(!nativeFs()&&window.__tvNativeTouch){window.__tvNativeTouch.fullscreen();}\n"
+                + "    if(nativeFs())return;\n"
+                + "    if(!nativeFs()&&attempts>=4){requestFs(v);requestFs(document.documentElement);}\n"
+                + "    if(!nativeFs()&&attempts>=6&&!CSS_FS){cssFakeFullscreen();}\n"
+                + "    if(attempts>=MAX_ATTEMPTS){if(!nativeFs()&&!CSS_FS)cssFakeFullscreen();return;}\n"
+                + "    if(!nativeFs()&&!CSS_FS)setTimeout(function(){try{tick();}catch(e){}},2000);\n"
+                + "  }catch(e){}\n"
+                + "}\n"
+                + "function tick(){try{tryFullscreen();}catch(e){}}\n"
+                + "document.addEventListener('fullscreenchange',function(){if(nativeFs()){FS_EXIT_INIT=true;return;}if(FS_EXIT_INIT&&!CSS_FS){EXITED=true;FS_EXIT_INIT=false;}});\n"
+                + "window.__tvFsExit=function(){EXITED=true;};\n"
+                + "window.__tvFullscreen={try:tick,exit:function(){EXITED=true;var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
+                + "setInterval(tick,1500);\n"
+                + "})();";
+    }
+
+    /** 全屏按钮候选选择器（含常见拼音类名 quanping，如优酷 kui-toplayer-quanping）。 */
+    private static final String FS_BTN_SELECTOR =
+            "[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[class*=quanping],[id*=quanping],"
+            + "[aria-label*=全屏],[title*=全屏]";
 
     /** 连播辅助函数块（不含自动播放）：供自定义 js 频道使用 window.__tvBrowser.next()。 */
     private static String buildHelperJs(String selector) {
@@ -597,8 +679,8 @@ public class BrowserActivity extends Activity {
                 + "  nextUrlIncrement();\n"
                 + "}\n"
                 + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
-                + "function clickByFullscreenHint(){try{var sel='[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[aria-label*=全屏],[title*=全屏]';var els=document.querySelectorAll(sel);var best=null;for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length>8)continue;var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+t);if(/网页全屏|pagefullscreen|web\s*full/i.test(hint))continue;best=el;break;}if(best){best.click();return true;}}catch(e){}return false;}\n"
-                + "function fullscreen(){try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
+
+                + "function fullscreen(){try{if(window.__tvFullscreen){window.__tvFullscreen.try();return true;}}catch(e){}try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
                 + "function togglePlay(){try{var v=findVideo();if(!v)return false;if(v.paused){v.play();}else{v.pause();}return true;}catch(e){return false;}}\n"
                 + "function play(){try{var v=findVideo();if(!v)return false;v.play();return true;}catch(e){return false;}}\n"
                 + "function pause(){try{var v=findVideo();if(!v)return false;v.pause();return true;}catch(e){return false;}}\n"
@@ -626,23 +708,23 @@ public class BrowserActivity extends Activity {
                 + "var AUTO_NEXT=" + (autoNext ? "true" : "false") + ";\n"
                 + "var lastNextAt=0;\n"
                 + "var MANUAL_PAUSE=false;\n"
-                + "var FS_TRIED=false;\n"
+
                 + "function markManual(){MANUAL_PAUSE=true;}\n"
                 + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
                 + "function clickByFullscreenHint(){try{var sel='[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[aria-label*=全屏],[title*=全屏]';var els=document.querySelectorAll(sel);var best=null;for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length>8)continue;var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+t);if(/网页全屏|pagefullscreen|web\s*full/i.test(hint))continue;best=el;break;}if(best){best.click();return true;}}catch(e){}return false;}\n"
-                + "function fullscreen(){try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
+                + "function fullscreen(){try{if(window.__tvFullscreen){window.__tvFullscreen.try();return true;}}catch(e){}try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
                 + "function togglePlay(){try{var v=findVideo();if(!v)return false;if(v.paused){MANUAL_PAUSE=false;v.play();}else{MANUAL_PAUSE=true;v.pause();}return true;}catch(e){return false;}}\n"
                 + "function play(){try{var v=findVideo();if(!v)return false;MANUAL_PAUSE=false;v.play();return true;}catch(e){return false;}}\n"
                 + "function pause(){try{var v=findVideo();if(!v)return false;MANUAL_PAUSE=true;v.pause();return true;}catch(e){return false;}}\n"
                 + "function seek(delta){try{var v=findVideo();if(!v)return false;var t=(isFinite(v.currentTime)?v.currentTime:0)+delta;if(t<0)t=0;if(isFinite(v.duration)&&v.duration>0&&t>v.duration)t=v.duration;v.currentTime=t;return true;}catch(e){return false;}}\n"
                 + "function prev(){try{var href=location.href;var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);if(qm){var n=parseInt(qm[2],10);if(n>1){location.href=href.replace(qm[0],qm[1]+(n-1)+qm[3]);return true;}}var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);if(fm){var n2=parseInt(fm[2],10);if(n2>1){location.href=fm[1]+(n2-1)+fm[3];return true;}}}catch(e){}return false;}\n"
-                + "function tryFullscreenOnce(){if(FS_TRIED)return;var v=findVideo();if(!v)return;if(!(v.readyState>=2)&&!v.currentTime>0)return;FS_TRIED=true;setTimeout(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement)return;if(clickByFullscreenHint())return;fullscreen();}catch(e){}},800);}\n"
+
                 + "function playAll(){\n"
                 + "  try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){var v=vs[i];\n"
                 + "    if(v.__tvHooked)continue;v.__tvHooked=true;\n"
                 + "    try{v.play();}catch(e){}\n"
                 + "    v.addEventListener('canplay',function(){try{if(!MANUAL_PAUSE)v.play();}catch(e){}},{once:false});\n"
-                + "    v.addEventListener('playing',function(){tryFullscreenOnce();},false);\n"
+
                 + "    v.addEventListener('ended',function(){onEnded();},false);\n"
                 + "    v.addEventListener('pause',function(){\n"
                 + "      if(v.ended||MANUAL_PAUSE)return;\n"
@@ -678,7 +760,7 @@ public class BrowserActivity extends Activity {
                 + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
                 + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return;}catch(e){}}}\n"
                 + "}\n"
-                + "window.__tvBrowser={next:next,playAll:playAll,fullscreen:fullscreen,togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev};\n"
+                + "window.__tvBrowser={next:next,playAll:playAll,fullscreen:function(){if(window.__tvFullscreen)window.__tvFullscreen.try();return true;},togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev};\n"
                 + "playAll();\n"
                 + "var iv=setInterval(function(){playAll();},1500);\n"
                 + "})();";
@@ -740,19 +822,84 @@ public class BrowserActivity extends Activity {
                     exitCustomFullscreen();
                     return true;
                 }
-                if (!historyStack.isEmpty()) {
-                    String back = historyStack.remove(historyStack.size() - 1);
-                    currentUrl = back;
-                    if (webView != null) {
-                        webView.loadUrl(back);
+                // 浏览器全屏 / 网页全屏 / CSS 伪全屏状态：先让页面退出全屏（不翻历史）
+                if (webView != null) {
+                    try {
+                        final View wv = webView;
+                        webView.evaluateJavascript(
+                                "(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement){if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();return true;}"
+                                        + "if(window.__tvFullscreen&&window.__tvFullscreen.exit){return !!window.__tvFullscreen.exit();}return false;})()",
+                                value -> {
+                                    boolean consumed = value != null && "true".equals(value.trim());
+                                    if (!consumed) {
+                                        navigateBack();
+                                    }
+                                });
+                    } catch (Exception e) {
+                        navigateBack();
                     }
-                    return true;
+                } else {
+                    navigateBack();
                 }
-                finish();
                 return true;
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /**
+     * 用真实触摸事件点击页面上的全屏按钮（坐标由 JS 提供或按页面布局扫描）：
+     * 先尝试找顶部/底部控制栏区域中心点击，避免依赖元素精确坐标。
+     * 该路径在拿不到全屏按钮坐标时跳过（改为不发送，避免误触页面其它按钮）。
+     */
+    private void dispatchNativeTapOnFullscreenButton() {
+        if (webView == null) return;
+        try {
+            // 让 JS 返回全屏按钮的可视中心坐标（CSS px），再用原生触摸点击
+            webView.evaluateJavascript(
+                    "(function(){try{var sel='" + FS_BTN_SELECTOR + "';var els=document.querySelectorAll(sel);"
+                            + "for(var i=0;i<els.length;i++){var el=els[i];var r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;"
+                            + "var s=getComputedStyle(el);if(s.display==='none'||s.visibility==='hidden')continue;"
+                            + "var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+((el.innerText||'').trim()));"
+                            + "if(/网页全屏|pagefullscreen|web\\s*full/i.test(hint))continue;"
+                            + "return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});}return '';}catch(e){return '';}})()",
+                    value -> {
+                        if (value == null || value.isEmpty() || "null".equals(value)) return;
+                        try {
+                            String raw = value.trim();
+                            if (raw.startsWith("\"")) {
+                                raw = raw.substring(1, raw.length() - 1).replace("\\\"", "\"");
+                            }
+                            org.json.JSONObject o = new org.json.JSONObject(raw);
+                            float x = (float) o.optDouble("x", -1);
+                            float y = (float) o.optDouble("y", -1);
+                            if (x <= 0 || y <= 0) return;
+                            tapWebViewAt(x, y);
+                        } catch (Exception ignored) { }
+                    });
+        } catch (Exception ignored) { }
+    }
+
+    /** 在 WebView 指定 CSS 坐标处派发真实 DOWN/UP 触摸事件（isTrusted=true，授予 user activation）。 */
+    private void tapWebViewAt(float cssX, float cssY) {
+        if (webView == null) return;
+        try {
+            float scale = webView.getScale();
+            if (scale <= 0.01f) scale = 1f;
+            long t = android.os.SystemClock.uptimeMillis();
+            android.view.MotionEvent down = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, cssX * scale, cssY * scale, 0);
+            android.view.MotionEvent up = android.view.MotionEvent.obtain(t, t + 60, android.view.MotionEvent.ACTION_UP, cssX * scale, cssY * scale, 0);
+            webView.dispatchTouchEvent(down);
+            webView.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (webView != null) webView.dispatchTouchEvent(up);
+                    } catch (Exception ignored) { }
+                }
+            }, 60);
+            down.recycle();
+        } catch (Exception ignored) { }
     }
 
     private static boolean isPlaybackKey(int keyCode) {
@@ -796,6 +943,19 @@ public class BrowserActivity extends Activity {
                 webView.evaluateJavascript(js, null);
             } catch (Exception ignored) { }
         }
+    }
+
+    /** BACK 的历史栈回退 / 退出（供全屏退出判定后异步调用）。 */
+    private void navigateBack() {
+        if (!historyStack.isEmpty()) {
+            String back = historyStack.remove(historyStack.size() - 1);
+            currentUrl = back;
+            if (webView != null) {
+                webView.loadUrl(back);
+            }
+            return;
+        }
+        finish();
     }
 
     private void moveDrawerSelection(int delta) {
