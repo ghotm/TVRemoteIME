@@ -340,7 +340,7 @@ public class BrowserActivity extends Activity {
             if (!it.groupName.equals(lastGroup)) {
                 lastGroup = it.groupName;
                 TextView header = new TextView(this);
-                header.setText(cat.isEmpty() ? it.groupName : cat + " · " + it.groupName);
+                header.setText(it.groupName);
                 header.setTextColor(0xFF8FB8D8);
                 header.setTextSize(16);
                 header.setPadding(dp(16), dp(12), dp(16), dp(6));
@@ -1086,10 +1086,14 @@ public class BrowserActivity extends Activity {
     }
 
     private static String categoryNameOf(String tag) {
-        if ("live".equals(tag)) return "直播电视";
-        if ("kids".equals(tag)) return "儿童";
+        if ("cctv".equals(tag)) return "央视";
+        if ("ws".equals(tag)) return "卫视";
+        if ("kids".equals(tag)) return "少儿";
+        if ("edu".equals(tag)) return "教育";
+        if ("local".equals(tag)) return "地方台";
         if ("movie".equals(tag)) return "影视";
-        return tag;
+        if ("live".equals(tag)) return "直播电视";
+        return tag == null || tag.isEmpty() ? "未分类" : tag;
     }
 
     private int dp(int v) {

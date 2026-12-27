@@ -33,6 +33,7 @@
       var menuError = ref('');
 
       var activeTag = ref('');
+      var activeCat = ref('');
       var search = ref('');
       var autoNext = ref(loadAutoNext());
 
@@ -50,8 +51,46 @@
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
       });
+      // 分类清单：优先菜单顶层 categories，没有时从分组 category 自动收集
+      var categories = computed(function () {
+        var out = [];
+        var seen = {};
+        var add = function (tag, name) {
+          if (!tag || seen[tag]) return;
+          seen[tag] = true;
+          out.push({ tag: tag, name: name || tag });
+        };
+        var cats = (menu.value && menu.value.categories) || [];
+        cats.forEach(function (c) { add(c.tag, c.name); });
+        groups.value.forEach(function (g) { if (g.category) add(g.category, g.category); });
+        return out;
+      });
+      var categoryGroups = computed(function () {
+        if (!activeCat.value) return groups.value;
+        return groups.value.filter(function (g) { return (g.category || '') === activeCat.value; });
+      });
+      var catGroupCounts = computed(function () {
+        var out = {};
+        groups.value.forEach(function (g) {
+          var c = g.category || '';
+          out[c] = (out[c] || 0) + 1;
+        });
+        return out;
+      });
+      function selectCategory(tag) {
+        activeCat.value = tag;
+        activeTag.value = '';
+        var first = categoryGroups.value[0];
+        if (first) activeTag.value = first.tag;
+      }
+      function categoryName(tag) {
+        for (var i = 0; i < categories.value.length; i++) {
+          if (categories.value[i].tag === tag) return categories.value[i].name;
+        }
+        return tag || '未分类';
+      }
       var activeGroup = computed(function () {
-        var list = groups.value;
+        var list = categoryGroups.value;
         if (!list.length) return null;
         var found = null;
         for (var i = 0; i < list.length; i++) {
@@ -164,7 +203,7 @@
       function addGroup() {
         var list = configDraft.value.data;
         var idx = list.length + 1;
-        list.push({ tag: 'group' + idx, name: '新分组' + idx, vods: [] });
+        list.push({ tag: 'group' + idx, name: '新分组' + idx, category: activeCat.value || '', vods: [] });
       }
       function removeGroup(gi) {
         ElementPlus.ElMessageBox.confirm('确定删除这个分组及其全部频道吗？', '删除分组', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
@@ -185,8 +224,18 @@
           api.toast.warn('频道菜单尚未加载完成，已取消保存（避免清空内置频道）');
           return;
         }
+        // 保留已有分类清单 + 配置中出现的新分类标识
+        var cats = [];
+        var seen = {};
+        var addCat = function (tag, name) {
+          if (!tag || seen[tag]) return;
+          seen[tag] = true;
+          cats.push({ tag: tag, name: name || tag });
+        };
+        (menu.value && menu.value.categories || []).forEach(function (c) { addCat(c.tag, c.name); });
+        configDraft.value.data.forEach(function (g) { if (g.category) addCat(g.category, categoryName(g.category)); });
         saveBusy.value = true;
-        api.post(api.urls.browserMenu, { menu: JSON.stringify({ data: configDraft.value.data }) }, { timeout: 60000 }).then(function (d) {
+        api.post(api.urls.browserMenu, { menu: JSON.stringify({ data: configDraft.value.data, categories: cats }) }, { timeout: 60000 }).then(function (d) {
           saveBusy.value = false;
           if (!d) return;
           if (d.code === 'ok') {
@@ -231,7 +280,8 @@
         activeTag: activeTag, search: search, autoNext: autoNext, openUrl: openUrl, openBusy: openBusy,
         cookieUrl: cookieUrl, cookieText: cookieText, cookieBusy: cookieBusy, cookieStatus: cookieStatus,
         configDraft: configDraft, saveBusy: saveBusy,
-        groups: groups, activeGroup: activeGroup, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
+        groups: groups, categories: categories, categoryGroups: categoryGroups, catGroupCounts: catGroupCounts,
+        activeCat: activeCat, selectCategory: selectCategory, categoryName: categoryName, activeGroup: activeGroup, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
         loadMenu: loadMenu, selectTag: selectTag, openChannel: openChannel, openLogin: openLogin, openAnyUrl: openAnyUrl,
         toggleAutoNext: toggleAutoNext, enterConfig: enterConfig, addGroup: addGroup, removeGroup: removeGroup,
         addVod: addVod, removeVod: removeVod, saveConfig: saveConfig, submitCookie: submitCookie, clearCookie: clearCookie
@@ -285,9 +335,12 @@
       '      </template>' +
 
       '      <template v-else>' +
+      '        <div class="tv-row tv-row-wrap tv-row-gap tv-mt" v-if="categories.length" role="tablist" aria-label="频道分类">' +
+      '          <button type="button" v-for="c in categories" :key="c.tag" class="tv-browser-cat-btn" :class="{ active: activeCat === c.tag }" @click="selectCategory(c.tag)">{{ c.name }}<span class="tv-browser-group-count">{{ catGroupCounts[c.tag] || 0 }}</span></button>' +
+      '        </div>' +
       '        <div class="tv-browser-layout tv-mt">' +
       '          <div class="tv-browser-groups" role="tablist" aria-label="频道分组">' +
-      '            <button type="button" v-for="(g, gi) in groups" :key="g.tag + \'-\' + gi" class="tv-browser-group-btn" :class="{ active: activeGroup && activeGroup.tag === g.tag }" @click="selectTag(g.tag)">' +
+      '            <button type="button" v-for="(g, gi) in categoryGroups" :key="g.tag + \'-\' + gi" class="tv-browser-group-btn" :class="{ active: activeGroup && activeGroup.tag === g.tag }" @click="selectTag(g.tag)">' +
       '              <span class="tv-browser-group-name">{{ g.name }}</span>' +
       '              <span class="tv-browser-group-count">{{ (g.vods || []).length }}</span>' +
       '            </button>' +
@@ -325,6 +378,7 @@
       '        <div class="tv-row tv-row-gap tv-browser-cfg-head">' +
       '          <el-input v-model="g.tag" size="large" placeholder="分组标识（英文）" style="max-width: 200px" aria-label="分组标识"/>' +
       '          <el-input v-model="g.name" size="large" placeholder="分组名称" style="max-width: 260px" aria-label="分组名称"/>' +
+      '          <el-input v-model="g.category" size="large" placeholder="分类标识（如 live/kids/movie）" style="max-width: 200px" aria-label="分类标识"/>' +
       '          <el-button size="large" type="primary" plain @click="addVod(gi)"><tv-icon name="Plus" :size="18"/> 新增频道</el-button>' +
       '          <el-button size="large" type="danger" plain @click="removeGroup(gi)"><tv-icon name="Delete" :size="18"/> 删除分组</el-button>' +
       '        </div>' +

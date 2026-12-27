@@ -521,6 +521,10 @@ img { max-width: 100%; }
 .tv-browser-top { align-items: center; }
 .tv-browser-url-row { grid-template-columns: minmax(0, 1fr) auto; display: grid; gap: 10px; align-items: center; }
 .tv-browser-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 14px; align-items: start; }
+.tv-browser-cat-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 18px; border: 2px solid #B9D9EE; border-radius: 999px; background: #fff; color: var(--c-text); font-size: 16px; font-weight: 700; cursor: pointer; }
+.tv-browser-cat-btn.active { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+.tv-browser-cat-btn .tv-browser-group-count { background: rgba(3,105,161,.12); color: var(--c-primary); }
+.tv-browser-cat-btn.active .tv-browser-group-count { background: rgba(255,255,255,.28); color: #fff; }
 .tv-browser-groups { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow-y: auto; }
 .tv-browser-group-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px; padding: 6px 12px; border: 2px solid var(--c-border); border-radius: 12px; background: #FFFFFF; color: var(--c-text); font-size: 16px; font-weight: 600; cursor: pointer; text-align: left; }
 .tv-browser-group-btn:hover { border-color: var(--c-primary); background: #F4FBFF; }
