@@ -300,13 +300,29 @@ public class LiveRequestProcesser implements RequestProcesser {
                 }
             }
         }
-        // 记录本次订阅配置拉取成功的订阅名（用于「以本次为准」：拉取失败的订阅其上次生成的源不再保留）
-        java.util.Set<String> subsOkNames = new java.util.HashSet<>();
-        appendSubscriptionScanned(scanned, subConfigs, subsOkNames);
+        // 记录本次订阅配置拉取成功的订阅 key（用于「以本次为准」：拉取失败的 tvbox 订阅其上次生成的源不再保留）
+        java.util.Set<String> subsOkKeys = new java.util.HashSet<>();
+        appendSubscriptionScanned(scanned, subConfigs, subsOkKeys);
 
         // 锁内：合并自定义源（刷新不覆盖；与扫描同 url 的自定义源由扫描项代替，避免重复）并原子保存
         synchronized (liveSourcesLock) {
             JSONObject oldCache = loadSourcesCache();
+            // tvbox 型订阅的 key 集合：仅这些订阅刷新时会重扫，拉取失败才丢弃其旧源
+            java.util.Set<String> tvboxSubKeys = new java.util.HashSet<>();
+            if (oldCache != null) {
+                JSONArray subsArr = oldCache.optJSONArray("subscriptions");
+                if (subsArr != null) {
+                    for (int i = 0; i < subsArr.length(); i++) {
+                        JSONObject sub = subsArr.optJSONObject(i);
+                        if (sub != null && "tvbox".equals(sub.optString("kind", ""))) {
+                            String k = sub.optString("key", "");
+                            if (!k.isEmpty()) {
+                                tvboxSubKeys.add(k);
+                            }
+                        }
+                    }
+                }
+            }
             JSONArray list = new JSONArray();
             java.util.Set<String> scannedUrls = new java.util.HashSet<>();
             // 读取墓碑：用户删除过的扫描源 url 不再合并（避免刷新重建）
@@ -347,9 +363,10 @@ public class LiveRequestProcesser implements RequestProcesser {
                     for (int i = 0; i < oldList.length(); i++) {
                         JSONObject it = oldList.optJSONObject(i);
                         if (it != null && it.optBoolean("custom", false)) {
-                            // 订阅生成的源（带 subKey）：本次订阅配置拉取失败时跳过（以本次为准）
+                            // 订阅生成的源（带 subKey）：仅当它属于 tvbox 型订阅且本次拉取失败时跳过（以本次为准）；
+                            // list 型订阅（M3U/TXT 直链）刷新时不重扫，其源始终保留
                             String subKey = it.optString("subKey", "");
-                            if (!subKey.isEmpty() && !subsOkNames.contains(subKey)) {
+                            if (!subKey.isEmpty() && tvboxSubKeys.contains(subKey) && !subsOkKeys.contains(subKey)) {
                                 continue;
                             }
                             String u2 = normalizeUrl(it.optString("url", ""));
