@@ -52,9 +52,6 @@ public class LiveRequestProcesser implements RequestProcesser {
             "https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String CDN_RESOURCES_URL =
             "https://cdn.jsdelivr.net/gh/laoma2053/awesome-zhuiju-free@main/resources/resources.json";
-    /** 第三备选：GitHub 加速代理前缀（部分网络环境直连 GitHub raw/jsDelivr 均超时时可用）。 */
-    private static final String PROXY_RESOURCES_URL =
-            "https://gh-proxy.com/https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String RESOURCES_CATEGORY_TVBOX = "tvbox_config";
 
     private static final int CONFIG_TIMEOUT_MS = 6000;
@@ -230,12 +227,11 @@ public class LiveRequestProcesser implements RequestProcesser {
         } catch (Exception e) {
             Log.e(TAG, "拉取 resources.json 失败，保留现有扫描源", e);
         }
-        // 拉取失败或未包含 resources 数组时保留旧缓存，避免把现有扫描源整体清空
+        // 资源清单拉取失败只跳过「内置资源清单」这一来源，不阻断订阅源扫描与本次刷新
         if (resources == null) {
-            Log.w(TAG, "resources.json 未包含 resources 数组，保留现有扫描源");
-            return;
+            Log.w(TAG, "resources.json 拉取失败或未包含 resources 数组，跳过内置资源清单（订阅源照常刷新）");
         }
-        for (int i = 0; i < resources.length(); i++) {
+        for (int i = 0; resources != null && i < resources.length(); i++) {
             JSONObject res = resources.optJSONObject(i);
             if (res == null || !RESOURCES_CATEGORY_TVBOX.equals(res.optString("category"))) {
                 continue;
@@ -289,7 +285,7 @@ public class LiveRequestProcesser implements RequestProcesser {
         }
         // tvbox 型订阅的 lives[] 也纳入本次扫描：先在锁内短暂读取订阅列表（不持锁做网络 I/O），
         // 下载解析全部在锁外完成，避免阻塞 handleSources/addSource/removeSource/merge 与前端轮询
-        List<String[]> subConfigs = new ArrayList<>(); // {subName, subUrl}
+        List<String[]> subConfigs = new ArrayList<>(); // {subName, subUrl, subKey}
         synchronized (liveSourcesLock) {
             JSONObject snap = loadSourcesCache();
             JSONArray subsSnap = snap != null ? snap.optJSONArray("subscriptions") : null;
@@ -299,12 +295,14 @@ public class LiveRequestProcesser implements RequestProcesser {
                     if (sub == null || !"tvbox".equals(sub.optString("kind", ""))) continue;
                     String su = sub.optString("url", "");
                     if (!TextUtils.isEmpty(su)) {
-                        subConfigs.add(new String[]{sub.optString("name", "订阅"), su});
+                        subConfigs.add(new String[]{sub.optString("name", "订阅"), su, sub.optString("key", "")});
                     }
                 }
             }
         }
-        appendSubscriptionScanned(scanned, subConfigs);
+        // 记录本次订阅配置拉取成功的订阅名（用于「以本次为准」：拉取失败的订阅其上次生成的源不再保留）
+        java.util.Set<String> subsOkNames = new java.util.HashSet<>();
+        appendSubscriptionScanned(scanned, subConfigs, subsOkNames);
 
         // 锁内：合并自定义源（刷新不覆盖；与扫描同 url 的自定义源由扫描项代替，避免重复）并原子保存
         synchronized (liveSourcesLock) {
@@ -349,6 +347,11 @@ public class LiveRequestProcesser implements RequestProcesser {
                     for (int i = 0; i < oldList.length(); i++) {
                         JSONObject it = oldList.optJSONObject(i);
                         if (it != null && it.optBoolean("custom", false)) {
+                            // 订阅生成的源（带 subKey）：本次订阅配置拉取失败时跳过（以本次为准）
+                            String subKey = it.optString("subKey", "");
+                            if (!subKey.isEmpty() && !subsOkNames.contains(subKey)) {
+                                continue;
+                            }
                             String u2 = normalizeUrl(it.optString("url", ""));
                             if (!u2.isEmpty() && scannedUrls.contains(u2)) {
                                 continue; // 同一地址已由扫描项提供，跳过自定义副本
@@ -376,13 +379,8 @@ public class LiveRequestProcesser implements RequestProcesser {
             return HttpFetcher.fetch(RAW_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
         } catch (IOException e) {
             Log.w(TAG, "GitHub raw 拉取 resources.json 失败，改用 CDN", e);
-        }
-        try {
             return HttpFetcher.fetch(CDN_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
-        } catch (IOException e) {
-            Log.w(TAG, "CDN 拉取 resources.json 失败，改用 gh-proxy 加速", e);
         }
-        return HttpFetcher.fetch(PROXY_RESOURCES_URL, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
     }
 
     /**
@@ -1032,12 +1030,13 @@ public class LiveRequestProcesser implements RequestProcesser {
     }
 
     /** 刷新时把 tvbox 型订阅的 lives[] 也纳入扫描（生成扫描源）。纯锁外执行：传入已读取的订阅配置 {name,url}。 */
-    private void appendSubscriptionScanned(JSONArray scanned, List<String[]> subConfigs) {
+    private void appendSubscriptionScanned(JSONArray scanned, List<String[]> subConfigs, java.util.Set<String> subsOkKeys) {
         if (subConfigs == null) return;
         for (String[] sub : subConfigs) {
             if (sub == null || sub.length < 2) continue;
             String subName = sub[0];
             String subUrl = sub[1];
+            String subKey = sub.length > 2 ? sub[2] : "";
             if (TextUtils.isEmpty(subUrl)) continue;
             try {
                 HttpFetcher.Fetched f = HttpFetcher.fetchBytes(subUrl, null, CONFIG_TIMEOUT_MS, CONFIG_TIMEOUT_MS);
@@ -1045,6 +1044,7 @@ public class LiveRequestProcesser implements RequestProcesser {
                 JSONObject cfg = new JSONObject(body);
                 JSONArray lives = cfg.optJSONArray("lives");
                 if (lives == null) continue;
+                if (!subKey.isEmpty()) subsOkKeys.add(subKey);
                 for (int j = 0; j < lives.length(); j++) {
                     JSONObject live = lives.optJSONObject(j);
                     if (live == null) continue;

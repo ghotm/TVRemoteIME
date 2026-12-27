@@ -57,9 +57,6 @@ public class MovieRequestProcesser implements RequestProcesser {
             "https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String CDN_RESOURCES_URL =
             "https://cdn.jsdelivr.net/gh/laoma2053/awesome-zhuiju-free@main/resources/resources.json";
-    /** 第三备选：GitHub 加速代理前缀（部分网络环境直连 GitHub raw/jsDelivr 均超时时可用）。 */
-    private static final String PROXY_RESOURCES_URL =
-            "https://gh-proxy.com/https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String RESOURCES_CATEGORY_TVBOX = "tvbox_config";
 
     private static final int SEARCH_CONCURRENCY_MAX = 8;
@@ -1314,6 +1311,8 @@ public class MovieRequestProcesser implements RequestProcesser {
             String nu = normalizeUrl(c.url);
             if (!nu.isEmpty()) scannedSubUrls.add(nu);
         }
+        // 记录本次扫描成功的订阅 key（订阅配置拉取失败时其旧源不保留——以本次为准）
+        Set<String> okSubKeys = new HashSet<>();
         for (ConfigRef c : configs) {
             if (isRemoved(c.status)) {
                 continue; // 配置级 removed / temporarily_unavailable：跳过
@@ -1322,7 +1321,11 @@ public class MovieRequestProcesser implements RequestProcesser {
             if (!c.tvbox && scannedSubUrls.contains(normalizeUrl(c.url))) {
                 continue;
             }
-            scannedConfigs += scanConfigUrl(c.url, c.status, snapshot, removedSet0, candidates, probing, 0, c.tvbox);
+            int n = scanConfigUrl(c.url, c.status, snapshot, removedSet0, candidates, probing, 0, c.tvbox, c.subKey);
+            scannedConfigs += n;
+            if (!TextUtils.isEmpty(c.subKey) && n > 0) {
+                okSubKeys.add(c.subKey);
+            }
         }
 
         // --- ② 锁外并发探测：刷新 status / lastProbeError（现有源状态不再冻结） ---
@@ -1367,6 +1370,16 @@ public class MovieRequestProcesser implements RequestProcesser {
                 } catch (JSONException ignored) {
                 }
             }
+            // 以本次为准：订阅源（带 subKey）本次扫描失败的，移除上次从该订阅生成的旧源
+            // （内置资源清单来源的源无 subKey，不受此影响；墓碑/停用状态不变）
+            for (int i = latestArr.length() - 1; i >= 0; i--) {
+                JSONObject o = latestArr.optJSONObject(i);
+                if (o == null) continue;
+                String sk = o.optString("subKey", "");
+                if (!sk.isEmpty() && !okSubKeys.contains(sk)) {
+                    latestArr.remove(i);
+                }
+            }
             // 并入真正新增项：findByApi(latest) 为 null 且非最新墓碑
             Set<String> removedSet1 = getRemovedApis(latest);
             for (JSONObject c : candidates.values()) {
@@ -1388,6 +1401,9 @@ public class MovieRequestProcesser implements RequestProcesser {
                     s.put("createdAt", ts);
                     s.put("status", c.optString("status", "pending"));
                     s.put("lastProbeError", c.optString("lastProbeError", ""));
+                    if (!TextUtils.isEmpty(c.optString("subKey", ""))) {
+                        s.put("subKey", c.optString("subKey"));
+                    }
                     latestArr.put(s);
                 } catch (JSONException ignored) {
                 }
@@ -1417,6 +1433,7 @@ public class MovieRequestProcesser implements RequestProcesser {
             String url = o.optString("url", "");
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 ConfigRef ref = new ConfigRef(url, "pending");
+                ref.subKey = o.optString("key", "");
                 // tvbox 订阅：只抓取该配置本身（含 sites / lives），不按多仓递归展开 urls
                 if ("tvbox".equalsIgnoreCase(o.optString("kind", ""))) {
                     ref.tvbox = true;
@@ -1430,17 +1447,17 @@ public class MovieRequestProcesser implements RequestProcesser {
     /** 拉取并扫描一个配置地址（单仓 sites 或多仓 urls 递归一层），返回扫描到含 sites 的配置数。 */
     private int scanConfigUrl(String url, String cfgStatus, JSONObject snapshot, Set<String> removedSet0,
                               Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
-        return scanConfigUrl(url, cfgStatus, snapshot, removedSet0, candidates, probing, depth, false);
+        return scanConfigUrl(url, cfgStatus, snapshot, removedSet0, candidates, probing, depth, false, "");
     }
 
     private int scanConfigUrl(String url, String cfgStatus, JSONObject snapshot, Set<String> removedSet0,
-                              Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox) {
+                              Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox, String subKey) {
         if (depth > 2 || TextUtils.isEmpty(url)) return 0;
         try {
             String body = HttpFetcher.fetch(url, null, 6000, 6000);
             if (TextUtils.isEmpty(body)) return 0;
             JSONObject config = new JSONObject(body);
-            return scanConfigContent(config, cfgStatus, snapshot, removedSet0, candidates, probing, depth, tvbox);
+            return scanConfigContent(config, cfgStatus, snapshot, removedSet0, candidates, probing, depth, tvbox, subKey);
         } catch (Exception ignored) {
             return 0;
         }
@@ -1448,11 +1465,11 @@ public class MovieRequestProcesser implements RequestProcesser {
 
     private int scanConfigContent(JSONObject config, String cStatus, JSONObject snapshot, Set<String> removedSet0,
                                   Map<String, JSONObject> candidates, List<JSONObject> probing, int depth) {
-        return scanConfigContent(config, cStatus, snapshot, removedSet0, candidates, probing, depth, false);
+        return scanConfigContent(config, cStatus, snapshot, removedSet0, candidates, probing, depth, false, "");
     }
 
     private int scanConfigContent(JSONObject config, String cStatus, JSONObject snapshot, Set<String> removedSet0,
-                                  Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox) {
+                                  Map<String, JSONObject> candidates, List<JSONObject> probing, int depth, boolean tvbox, String subKey) {
         int scanned = 0;
         JSONArray sites = config.optJSONArray("sites");
         if (sites != null) {
@@ -1479,6 +1496,9 @@ public class MovieRequestProcesser implements RequestProcesser {
                         s.put("name", site.optString("name", api));
                         s.put("api", api);
                         s.put("status", cStatus);
+                        if (!TextUtils.isEmpty(subKey)) {
+                            s.put("subKey", subKey);
+                        }
                         candidates.put(key, s);
                         probing.add(s);
                     } catch (JSONException ignored) {
@@ -1500,7 +1520,7 @@ public class MovieRequestProcesser implements RequestProcesser {
                     su = (String) u;
                 }
                 if (su.startsWith("http://") || su.startsWith("https://")) {
-                    scanned += scanConfigUrl(su, cStatus, snapshot, removedSet0, candidates, probing, depth + 1);
+                    scanned += scanConfigUrl(su, cStatus, snapshot, removedSet0, candidates, probing, depth + 1, tvbox, subKey);
                 }
             }
         }
@@ -1517,12 +1537,6 @@ public class MovieRequestProcesser implements RequestProcesser {
         if (TextUtils.isEmpty(rawResources)) {
             try {
                 rawResources = HttpFetcher.fetch(CDN_RESOURCES_URL, null);
-            } catch (Exception ignored) {
-            }
-        }
-        if (TextUtils.isEmpty(rawResources)) {
-            try {
-                rawResources = HttpFetcher.fetch(PROXY_RESOURCES_URL, null);
             } catch (Exception ignored) {
             }
         }
@@ -1641,6 +1655,8 @@ public class MovieRequestProcesser implements RequestProcesser {
         final String status;
         /** 是否为 tvbox 订阅配置：只扫描该配置本身（sites / lives），不按多仓递归展开 urls */
         boolean tvbox;
+        /** 来自订阅源时的订阅 key（空=内置资源清单） */
+        String subKey = "";
 
         ConfigRef(String url, String status) {
             this.url = url;
