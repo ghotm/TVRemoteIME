@@ -243,6 +243,9 @@
         var mods = kbModifierNames();
         if (kbShift.value) mods.push('shift');
         var hasMod = mods.length > 0;
+        // Ctrl/Alt/Win 组合必须走虚拟 HID 键盘（/keycombined），两种模式下都生效，
+        // 避免「直接输入」模式下锁定的 Ctrl 被忽略、只输入了字母本身。
+        var comboModsActive = kbCtrl.value || kbAlt.value || kbWin.value;
         if (k.kind === 'char') {
           if (/^[a-z]$/.test(k.b)) {
             // 字母：基础字母键 + Shift（大写时包含 shift），大小写由 Caps XOR Shift 决定
@@ -255,7 +258,7 @@
               var si = m.indexOf('shift');
               if (si >= 0) m.splice(si, 1);
             }
-            if (kbMode.value === 'native') {
+            if (kbMode.value === 'native' && !comboModsActive) {
               kbSendNativeChar(upper ? k.b.toUpperCase() : k.b, true);
             } else {
               kbSendHidChar(upper ? k.b.toUpperCase() : k.b, m);
@@ -268,7 +271,7 @@
           var validShift = m2.indexOf('shift') >= 0 && !!k.s;
           if (m2.indexOf('shift') >= 0 && !k.s) m2.splice(m2.indexOf('shift'), 1);
           var outChar = validShift ? k.s : k.b;
-          if (kbMode.value === 'native') {
+          if (kbMode.value === 'native' && !comboModsActive) {
             // 直接输入模式：用 /text 精确提交字符（支持上档符号与大小写）
             kbSendNativeChar(outChar, true);
           } else if (m2.length > 0 || validShift) {
@@ -280,7 +283,8 @@
           return;
         }
         if (k.kind === 'key' && k.code) {
-          if (hasMod && kbMode.value === 'hid') kbSendCombo(k.code, mods);
+          // 有修饰键锁定（Ctrl/Alt/Win/Shift）时统一走虚拟 HID 组合键，两种模式都生效
+          if (hasMod) kbSendCombo(k.code, mods);
           else kbSendCode(k.code);
           kbClearLocks();
         }
@@ -401,7 +405,7 @@
       '        <button type="button" class="tv-kb-seg-btn" :class="{ active: kbMode === \'hid\' }" @click="kbMode = \'hid\'">组合键</button>' +
       '      </span>' +
       '    </template>' +
-      '    <p class="tv-hint-text tv-kb-tip">点击按键直接发送到电视（无需再点发送）。「直接输入」走系统输入法/按键通道；「组合键」走虚拟 HID 键盘，支持 Ctrl+C、Alt+Tab 等。Ctrl / Alt / Win / Shift 点击后锁定高亮，再点其它键发送组合，发送后自动解除；Caps 可锁定大写。</p>' +
+      '    <p class="tv-hint-text tv-kb-tip">点击按键直接发送到电视（无需再点发送）。锁定 Ctrl / Alt / Win（或 Shift）后点任意主键即发送组合键（如 Ctrl+A、Alt+Tab），两种模式下均生效；纯文字走系统输入法/按键通道，组合键走虚拟 HID 键盘。发送后自动解除锁定，Caps 可锁定大写。</p>' +
       '    <div v-if="kbHasLocks()" class="tv-kb-modbar">已锁定修饰键：<b>{{ kbModLabel() }}</b> — 点击任意主键发送组合键</div>' +
       '    <div class="tv-kb-board-wrap">' +
       '      <div class="tv-kb-board">' +
