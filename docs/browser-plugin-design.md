@@ -251,7 +251,7 @@ window.__tvBrowserPlugin = {
   - **明确降级声明（残余风险，如实记录）**：主页面脚本与内核桥同处一个 JS realm，理论上可以监听 `message` 事件、读取 iframe 元素的 `srcdoc` 属性，从而看到自报 id 与过境消息内容；但消息中的 id 会被原生登记表校验，且**原生侧为每个工具调用强制校验「调用方 iframe 是否为本插件实例 + 参数合法性 + 限流配额」**，因此页面即使伪造消息也只能冒用**当前页面上真实存在的插件实例**的身份做它本来就有权做的事（该插件实例本身的工具权限），不能越权访问其它插件、不能绕过限流/SSRF 校验、不能扩大参数白名单。页面本来就在内核桥的执行环境里（当前注入式实现同样如此），此残余风险不高于现状。
   - **token 不存在**：本设计**不引入任何注入到页面 realm 的密钥**；安全性由「原生侧登记 + id 自报校验 + 参数白名单 + 限流」保证，而非「插件看不到的 token」。本设计不引入任何签名机制；任何需要秘密的机制都必须把秘密保存在原生侧，永不进入页面 realm / srcdoc / 消息载荷。
 - **原生 `JavascriptInterface` 的事实约束（如实描述）**：`addJavascriptInterface` 会注入到该 WebView 的**所有 frame（含沙箱 iframe）**——「不注入沙箱 iframe」在同 WebView 内嵌 iframe 方案下**做不到**。替代措施：
-  - 原生桥（`__tvNativeRequest`/`__tvNativeTouch` 等）内部**自行校验协议白名单、SSRF 公网校验与限流**：并发 ≤4；**`addJavascriptInterface` 直调路径不带 frame 身份，原生侧无法按插件归属，只能做全局限频（如 ≤30 次/分钟）**。**每插件限频仅在带自报 id 的内核 postMessage 桥路径生效**。文档与实现均不得把直调路径写成「每插件限频」。恶意插件即使绕过内核桥直调原生桥，也拿不到超出白名单/配额的能力（全局配额兜底）。
+  - 原生桥（`__tvNativeTool`，含 `request`/`storage`/`log`/`navigate`/`episodes`/`qualities` 工具及 `toggleDrawer`）内部**自行校验协议白名单、SSRF 公网校验与限流**：并发 ≤4；**`addJavascriptInterface` 直调路径不带 frame 身份，原生侧无法按插件归属，只能做全局限频（如 ≤30 次/分钟）**。**每插件限频仅在带自报 id 的内核 postMessage 桥路径生效**。文档与实现均不得把直调路径写成「每插件限频」。恶意插件即使绕过内核桥直调原生桥，也拿不到超出白名单/配额的能力（全局配额兜底）。
   - 沙箱 iframe 中不注册任何**新的**高权限桥；现有页面内桥只服务内核默认逻辑（与现状一致）。
   - 本期以「iframe 沙箱 + 上述桥校验」作为最终隔离方案，不实现插件专用隐藏 WebView（残余风险见第 12 节）。
 - 原生侧对每个插件调用做参数校验（URL 仅 http/https、请求走 `HttpFetcher` 的公网 SSRF 校验、DOM 操作限当前页面）。
@@ -280,7 +280,7 @@ window.__tvBrowserPlugin = {
 - **上报数据生命周期（选集/清晰度，绑定 nav epoch）**：整页导航（epoch 递增）后内核清空已上报的 episodes/qualities 数据；重建后的抽屉首次打开时内核重新调用 `episodes(ctx)`/`qualities(ctx)` 拉取（插件若在 onPageLoaded 中主动 set，则以其为先）。切清晰度触发整页 reload 属正常路径，插件应在重握手/onPageLoaded 后重报。
 - **同渲染进程边界（如实声明）**：沙箱 iframe 与主页面同属一个 WebView 渲染进程，插件脚本**死循环/同步长任务会冻结整个渲染进程**（含视频 UI 与按键响应），无法单独杀 frame。缓解：内核桥对每个能力调用整体超时（默认 5s，`setQuality` 放宽为 10s，无响应回退内核默认逻辑并记日志；插件不应在 `setQuality` 内依赖长 wait，等待类操作放 onPageLoaded/后台）；插件开发文档警告避免长同步循环；此为已声明残余风险。
 - **按键延迟（如实声明）**：插件声明的按键路径为 原生→evaluateJavascript→iframe postMessage→插件 async→回传→内核执行，约 4 跳（低端电视单次 100~300ms）。缓解：**未声明能力的键走内核默认的同帧直调路径（现有 `window.__tvBrowser.*` 内联实现，不经 postMessage）**；只有插件声明的能力才走沙箱往返；本期不为声明能力提供同帧快捷路径（所有声明能力统一超时回退默认：默认 5s，`setQuality` 10s）。
-- **主页面不暴露插件分发接口**：重构后主页面 realm **不再有** `window.__tvBrowserPlugin` 或任何插件能力分发对象（现有注入式实现的 `window.__tvBrowserPlugin` 钩子随内置功能一并移除）；内核**禁止**在主页面 eval 任何来自插件/页面的字符串——DOM 操作全部通过受控句柄，选择器作为 JSON 数据参数传递（`JSONObject.quote` 序列化，绝不拼接进 JS 源码）并经过字符白名单（见 6.1）；页面脚本无法劫持插件能力。（注：沙箱 iframe 默认禁 autoplay 无碍——视频在主页面播放，插件只通过 `ctx.video()` 控制主页面 video。）
+- **主页面不暴露插件能力分发钩子（已实现现状，如实记录）**：主页面 realm 不再有 `window.__tvBrowserPlugin` 钩子；但内核运行时在主页面暴露 `window.__tvKernel`（握手/调用/工具结果/导航等）与 `window.__tvBrowser`（默认播放控制入口），供按键映射与默认控制使用。页面脚本理论上可调用这些对象、读取 `K.plugin.script` 或伪造 `toolResult`——因此主页面与内核桥同 realm 的窃听/伪造属于已声明残余风险（见 R1），**不能**被当作强隔离边界；内核仍禁止在主页面 eval 任何来自插件/页面的字符串——DOM 操作全部通过受控句柄，选择器作为 JSON 数据参数传递（`JSONObject.quote` 序列化，绝不拼接进 JS 源码）并经过字符白名单（见 6.1）。（注：沙箱 iframe 默认禁 autoplay 无碍——视频在主页面播放，插件只通过 `ctx.video()` 控制主页面 video。）
 
 ### 6.1.3 单插件注入（唯一插件，无仲裁）
 
@@ -398,8 +398,8 @@ window.__tvBrowserPlugin = {
 
 | # | 风险 | 说明 | 缓解 |
 |---|---|---|---|
-| R1 | 主页面 realm 与内核桥同 realm | 页面脚本可监听 message、读 iframe srcdoc，看到自报 id 与过境消息 | 原生登记表校验 id；伪造消息只能冒用**当前页面已注入的插件实例（每次仅 1 个：当前频道所属插件）**的身份，无法访问其它插件数据，也绕不过白名单/限流/SSRF |
-| R2 | addJavascriptInterface 注入所有 frame | 沙箱 iframe 内也可见 `__tvNativeRequest` 等桥 | 原生桥内部白名单/SSRF/并发 ≤4 与**全局限频**（直调无法按插件归属）；每插件限频经内核桥；本期接受该风险，不实现独立插件 WebView |
+| R1 | 主页面 realm 与内核桥同 realm | 页面脚本可访问 `window.__tvKernel`/`window.__tvBrowser`、监听 message、读 iframe srcdoc/`K.plugin.script`，伪造 toolResult 或默认控制 | 原生登记表校验 instanceId；伪造消息只能冒用**当前页面已注入的插件实例（每次仅 1 个：当前频道所属插件）**的身份，无法访问其它插件数据，也绕不过白名单/限流/SSRF；主页面暴露为已知残余风险 |
+| R2 | addJavascriptInterface 注入所有 frame | 沙箱 iframe 内也可见 `__tvNativeTool` 桥 | 原生桥内部白名单/SSRF/并发 ≤4 与**全局限频**（直调无法按插件归属）；每插件限频经内核桥；本期接受该风险，不实现独立插件 WebView |
 | R3 | DNS rebinding TOCTOU | request 校验与连接两次 DNS 解析间可穿透私网 | 已知残余；本期维持现有校验（不做 IP 直连改造）；局域网威胁模型可接受 |
 | R4 | 同渲染进程冻结 | 插件死循环冻结整个渲染进程（含视频 UI） | 能力调用超时回退默认（默认 5s，setQuality 10s）；插件文档警告；无法单独杀 frame |
 | R5 | cookieClear 非 root Path Cookie | 现有 /browser/cookieClear 删不掉带 Path=/foo 的 Cookie | 现状如此，注释说明 |

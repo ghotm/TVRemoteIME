@@ -36,7 +36,7 @@ public class HttpFetcher {
     private static final int MAX_REDIRECTS = 5;
     private static final int DEFAULT_CONNECT_TIMEOUT_MS = 8000;
     private static final int DEFAULT_READ_TIMEOUT_MS = 8000;
-    private static final long MAX_RESPONSE_BYTES = 8L * 1024 * 1024; // 8MB 上限
+    public static final long MAX_RESPONSE_BYTES = 8L * 1024 * 1024; // 8MB 上限
 
     public static String fetch(String urlString) throws IOException {
         return fetch(urlString, null, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
@@ -66,9 +66,22 @@ public class HttpFetcher {
     /** 同 {@link #fetchBytes(String, Map, int, int)}，但可指定响应大小上限 maxBytes。 */
     public static Fetched fetchBytes(String urlString, Map<String, String> extraHeaders,
                                      int connectTimeoutMs, int readTimeoutMs, long maxBytes) throws IOException {
+        return fetchBytes(urlString, extraHeaders, connectTimeoutMs, readTimeoutMs, maxBytes, "GET");
+    }
+
+    /** 同上，但可指定 HTTP 方法（仅支持 GET / HEAD）。 */
+    public static Fetched fetchBytes(String urlString, Map<String, String> extraHeaders,
+                                     int connectTimeoutMs, int readTimeoutMs, long maxBytes, String method) throws IOException {
         String current = normalizeIdn(urlString);
+        String httpMethod = "HEAD".equalsIgnoreCase(method) ? "HEAD" : "GET";
         // 第一跳 SSRF 校验
         checkPublicUrl(current);
+        // 可变请求头副本：跨主机重定向时剥离 Cookie/Authorization，避免凭据泄漏到第三方站
+        Map<String, String> headers = new java.util.HashMap<>();
+        if (extraHeaders != null) {
+            headers.putAll(extraHeaders);
+        }
+        String lastHost = new URL(current).getHost();
 
         for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
             URL url = new URL(current);
@@ -76,15 +89,13 @@ public class HttpFetcher {
             conn.setInstanceFollowRedirects(false); // 手动控制重定向
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
-            conn.setRequestMethod("GET");
+            conn.setRequestMethod(httpMethod);
             conn.setRequestProperty("User-Agent", DEFAULT_UA);
             conn.setRequestProperty("Accept", "*/*");
             conn.setRequestProperty("Accept-Encoding", "gzip");
-            if (extraHeaders != null) {
-                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
-                    if (!TextUtils.isEmpty(e.getKey()) && e.getValue() != null) {
-                        conn.setRequestProperty(e.getKey(), e.getValue());
-                    }
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                if (!TextUtils.isEmpty(e.getKey()) && e.getValue() != null) {
+                    conn.setRequestProperty(e.getKey(), e.getValue());
                 }
             }
 
@@ -104,6 +115,20 @@ public class HttpFetcher {
                 }
                 // 每一跳重新做 SSRF 校验，防止 302 跳转到内网/环回地址
                 checkPublicUrl(current);
+                String nextHost = new URL(current).getHost();
+                if (nextHost == null || !nextHost.equalsIgnoreCase(lastHost)) {
+                    // 跨主机重定向：剥离敏感头，防止 Cookie/Authorization 泄漏到第三方域
+                    java.util.Iterator<String> it = headers.keySet().iterator();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if (k != null && (k.equalsIgnoreCase("Cookie")
+                                || k.equalsIgnoreCase("Authorization")
+                                || k.equalsIgnoreCase("Proxy-Authorization"))) {
+                            it.remove();
+                        }
+                    }
+                    lastHost = nextHost;
+                }
                 continue;
             }
 
@@ -120,7 +145,7 @@ public class HttpFetcher {
                 if (bytes == null) {
                     throw new IOException("Response too large (>" + maxBytes + " bytes) at " + current);
                 }
-                return new Fetched(bytes, parseCharset(conn.getContentType()));
+                return new Fetched(bytes, parseCharset(conn.getContentType()), code);
             } finally {
                 conn.disconnect();
             }
@@ -319,10 +344,17 @@ public class HttpFetcher {
     public static final class Fetched {
         public final byte[] data;
         public final String charset;
+        /** HTTP 响应状态码（2xx/3xx 跟随后的最终响应；3xx 分支不会构造 Fetched）。 */
+        public final int status;
 
         public Fetched(byte[] data, String charset) {
+            this(data, charset, 200);
+        }
+
+        public Fetched(byte[] data, String charset, int status) {
             this.data = data;
             this.charset = charset;
+            this.status = status;
         }
     }
 }

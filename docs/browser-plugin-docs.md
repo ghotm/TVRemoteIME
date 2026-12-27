@@ -76,7 +76,7 @@ my-plugin/
 | 项目 | 限制 | 失败表现 |
 |---|---|---|
 | 条目数 | ≤ 500 | 安装失败，返回错误信息 |
-| 单文件大小 | ≤ 5MB（`main.js` ≤ 8MB） | 安装失败 |
+| 单文件大小 | zip 内单个文件 ≤ 5MB（因此 zip 里的 `main.js` 实际 ≤ 5MB；通过仓库清单/单插件 URL 安装时脚本下载上限 8MB） | 安装失败 |
 | 解压总量 | ≤ 20MB | 安装失败 |
 | 压缩比 | 单文件压缩比 > 100× 拒绝（防 zip bomb） | 安装失败 |
 | 路径 | 拒绝 `../`、绝对路径、非法路径；全部条目必须落在插件目录内 | 安装失败 |
@@ -95,7 +95,7 @@ browser/
 └── plugin_update/<pluginId>.tmp/ # 安装临时目录（重启自动清理/回滚）
 ```
 
-- 同一 `id`：同仓库新版本可更新（版本号需更高）；**跨来源（不同仓库/本地）会拒绝安装**，Web 面板会提示「切换来源」，确认后（`switchSource=true`）才覆盖。
+- 同一 `id`：同仓库新版本可更新（版本号需更高；同版本也允许重装）；**跨来源（不同仓库/本地）会拒绝安装**，Web 面板会提示「切换来源」，确认后（`switchSource=true`）才覆盖。**注意：`switchSource` 目前只在仓库安装接口生效；本地 zip/单插件清单 URL 安装同 id 插件前需先卸载已安装版本。**
 - 更新会原子替换 `plugins/<id>/`，失败回滚到 `.bak`；`userdata/<id>/` 不动。
 - 卸载默认保留用户数据；Web 面板可勾选「同时删除用户数据」（`deleteData`）。
 - 本地安装也支持「单插件清单 URL」：`POST /browser/installLocal` 传 `url`（http/https 指向 `plugin.json`）。
@@ -104,7 +104,7 @@ browser/
 
 ## 3. 仓库清单（订阅仓库格式）
 
-仓库就是一个静态 JSON（如 `https://example.com/tvbox-plugins/repo.json`），用户手动添加（程序不内置官方仓库）。拉取限制：≤ 2MB，条目 ≤ 500。
+仓库就是一个静态 JSON（如 `https://example.com/tvbox-plugins/repo.json`），用户手动添加（程序不内置官方仓库）。拉取限制：≤ 2MB；`plugins` 数组超过 500 条时只保留前 500 条（截断，不报错）；HTTP 非 2xx 视为拉取失败并记录 lastError，保留旧快照。
 
 ```json
 {
@@ -136,7 +136,7 @@ browser/
 | `plugins[].icon` | 只接受 `https://`，http 会被丢弃 |
 | `plugins[].manifest` | 相对仓库清单 URL 或绝对 http(s)；缺省按 `plugins/<id>/plugin.json` 解析 |
 | `plugins[].script` | 相对/绝对路径；缺省按插件清单里的 `script` 或 `main.js` 解析 |
-| `plugins[].assets` | 可选列表（保留字段） |
+| `plugins[].assets` | 可选列表（保留字段）；**当前只有 zip 本地安装会携带 `assets/` 目录，仓库/清单 URL 安装只下载清单和脚本，不下载 assets** |
 
 - 仓库清单里的相对路径都相对**仓库清单 URL**（`_baseUrl`）解析。
 - 刷新失败会保留上次快照并把错误写入 `lastError`；不影响已安装插件运行。
@@ -283,7 +283,9 @@ async episodes(ctx) {
 用户在抽屉「选集」分区选择某一集时调用。`ep` 即你上报的 `{name, url}` 对象（内核原样传入）。默认实现：若 `ep.url` 非空则 `ctx.navigate(ep.url)`（同域/声明域）；否则无动作。
 ```js
 async playEpisode(ctx, ep) {
-  const item = await ctx.dom.query('[data-ep-id="' + ep.name + '"]'); // 注意：选择器字符白名单，见 6.3
+  // 选择器不能包含引号（白名单见 6.3）；用属性存在性选择或按索引取项
+  const items = await ctx.dom.queryAll('.episode-list a');
+  const item = items[0] || null; // 实际项目中按列表顺序/文本匹配 ep
   if (item) await ctx.dom.click(item);
   else if (ep.url) await ctx.navigate(ep.url);
 }
@@ -556,10 +558,10 @@ ctx.log(...args: any[]): Promise<boolean>
 ### 7.3 安全模型边界（开发者需要知道的）
 
 - 插件脚本运行在 `sandbox="allow-scripts"`（不透明源 iframe）中，插件间相互隔离；插件通过 `postMessage` 与内核通信（原生只接受已登记 iframe 的 instanceId + epoch）。
-- 内核**不会**把 `window.__tvBrowserPlugin` 暴露到主页面；主页面也没有插件的分发函数；工具调用全部经沙箱 iframe → 内核 → 原生桥。
+- 内核**不会**把 `window.__tvBrowserPlugin` 暴露到主页面；插件脚本只在沙箱 iframe 中执行。但主页面会暴露 `window.__tvKernel`（握手/工具结果/导航通道）与 `window.__tvBrowser`（内核默认播放控制，如 `ok/play/seek/next`），页面自身脚本可调用它们或伪造 `toolResult`；这是注入主世界实现的已知边界（见下方残余风险）。
 - 选择器不拼接进 JS 字符串（以 JSON 数据传递）；有字符白名单与长度限制（6.3）。
 - 原生桥对请求做：方法白名单、SSRF 公网地址校验（阻断私网/环回/链路本地/保留地址等）、header 清洗、Cookie 仅声明域附带、并发 ≤ 4、每插件 ≤ 30 次/分钟；存储限额；导航域限制。
-- 已知残余风险（设计文档 R1–R7 有完整说明）：同一页面 realm 下仅能冒用当前已注入插件实例的身份（最多 1 个）；`addJavascriptInterface` 在 Android WebView 中对页面全部 frame 可见（原生侧自己做协议校验/限频/域校验）；DNS rebinding 的 TOCTOU 风险由 HttpFetcher 现状承担；同一渲染进程冻结不能完全隔离（插件无原生桥直调，工具调用受超时限制）；登录态 Cookie 由 WebView 天然记录，清除登录态按域清理可能不能覆盖所有 Path 变体。
+- 已知残余风险（设计文档 R1–R7 有完整说明）：同一页面 realm 下仅能冒用当前已注入插件实例的身份（最多 1 个）；`addJavascriptInterface` 在 Android WebView 中对页面全部 frame 可见——插件 iframe 里可以直接看到并调用 `window.__tvNativeTool`（原生侧按 `pluginId+instanceId` 登记校验、只允许当前插件、域校验/SSRF/限流，但仍可绕过内核超时/大小封装；且 `window.__tvKernel`/`__tvBrowser` 对主页面可见，页面脚本可伪造工具结果）；DNS rebinding 的 TOCTOU 风险由 HttpFetcher 现状承担；同一渲染进程冻结不能完全隔离（插件工具调用有 5s/10s 能力超时与 70s 工具超时，但不是内存级隔离）；登录态 Cookie 由 WebView 天然记录，清除登录态按域清理可能不能覆盖所有 Path 变体。
 
 ---
 
@@ -767,10 +769,9 @@ ctx.log(...args: any[]): Promise<boolean>
 | `GET /browser/plugins` | 插件管理页总数据 | `{code:0, installed:[...], repos: catalog（含各仓库目录及 installed/hasUpdate/installedFromOther）, menu:{...}}` |
 | `POST /browser/plugins` | 插件操作 | `action=install {repoId,id,switchSource?}` / `update {id}` / `uninstall {id,deleteData?}` / `toggle {id,enable}` / `reorder {ids}` / `checkUpdates` / `clearData {id}` |
 | `POST /browser/installLocal` | 本地安装 | 表单字段 `file`（zip，multipart）或 `url`（单插件 plugin.json URL）；成功返回含插件信息（zip 含 `sha256`） |
-| `POST /browser/cookie` | 设置 Cookie（兼容保留） | `{url, cookie}`（形如 `k=v; k2=v2`） |
 | `POST /browser/cookieClear` | 清除登录态 | `{url}` 清除该域；`url` 留空清除全部 WebView Cookie |
 
-- 返回值约定：管理类接口成功为 `{code:'ok', msg}`，失败 `{code:'error', msg}`；`/browser/plugins` GET 与 `/browser/menu` 为 `code:0`。
+- 返回值约定：管理类接口成功为 `{code:'ok', msg}`，失败 `{code:'error', msg}`；`/browser/plugins` GET、`/browser/menu` 为 `code:0`。**手工设置 Cookie 的 `POST /browser/cookie` 已按设计移除**（Cookie 由 WebView 登录天然记录，仅保留 `cookieClear`）。
 - Web 面板已提供完整的插件管理页（频道视图 + 插件管理视图），一般无需直接调用这些接口；写自动化脚本/二次开发时可参考上表。
 
 ---

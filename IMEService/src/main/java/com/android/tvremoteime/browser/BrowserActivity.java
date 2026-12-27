@@ -180,6 +180,8 @@ public class BrowserActivity extends Activity {
     private boolean loginMode = false;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean isFullscreenCustom = false;
+    /** BACK 键异步退出全屏期间防抖：避免连按导致跳过历史记录。 */
+    private boolean backPending = false;
 
     private static final class ChannelItem {
         String name;
@@ -1396,7 +1398,7 @@ public class BrowserActivity extends Activity {
                 + "function tick(){try{tryFullscreen();}catch(e){}}\n"
                 + "document.addEventListener('fullscreenchange',function(){var n=nativeFs();if(n){FS_EXIT_INIT=true;return;}if(FS_EXIT_INIT&&!CSS_FS){EXITED=true;FS_EXIT_INIT=false;}});\n"
                 + "window.__tvFsExit=function(){EXITED=true;};\n"
-                + "window.__tvFullscreen={try:tick,exit:function(){EXITED=true;var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
+                + "window.__tvFullscreen={request:function(){EXITED=false;lastTry=0;attempts=0;tick();},try:tick,exit:function(){var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}if(had)EXITED=true;return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
                 + "setInterval(tick,1500);\n"
                 + "})();";
     }
@@ -1424,10 +1426,10 @@ var ctx={};
 ctx.env={pageUrl:'',prevUrl:'',host:'',plugin:(BOOT.plugin||{}),channel:(BOOT.channel||{}),channelKey:(BOOT.channelKey||'')};
 function post(m){m.__tv=1;m.instanceId=INSTANCE_ID;m.epoch=EPOCH;try{parent.postMessage(m,'*');}catch(e){}}
 function tool(name,args,timeoutMs){
-  var callId='t'+(++seq);
+  var callId='t'+INSTANCE_ID+'_'+EPOCH+'_'+(++seq);
   return new Promise(function(resolve,reject){
     pending[callId]={resolve:resolve,reject:reject,timer:0};
-    var to=timeoutMs||70000;
+    var to=Number(timeoutMs)||70000;if(to<1000)to=1000;if(to>120000)to=120000;
     pending[callId].timer=setTimeout(function(){
       var p=pending[callId];if(!p)return;
       delete pending[callId];
@@ -1476,7 +1478,7 @@ function handleInvoke(m){
 }
 ctx.request=function(url,opts){
   opts=opts||{};
-  var tmo=Number(opts.timeout)||15000;
+  var tmo=Number(opts.timeout)||15000;if(tmo<1000)tmo=1000;if(tmo>60000)tmo=60000;
   return tool('request',{
     url:String(url==null?'':url),
     method:opts.method||'GET',
@@ -1497,7 +1499,7 @@ ctx.dom={
   click:function(target){return tool('dom',{op:'click',target:target});},
   text:function(target){return tool('dom',{op:'text',target:target});},
   attr:function(target,name){return tool('dom',{op:'attr',target:target,name:name});},
-  wait:function(sel,timeoutMs){var t=Number(timeoutMs)||10000;return tool('dom',{op:'wait',selector:sel,timeoutMs:t},t+5000);}
+  wait:function(sel,timeoutMs){var t=Number(timeoutMs)||10000;if(t<0)t=0;if(t>30000)t=30000;return tool('dom',{op:'wait',selector:sel,timeoutMs:t},t+5000);}
 };
 ctx.video=function(){
   var ctl={
@@ -1510,7 +1512,7 @@ ctx.video=function(){
   var p=tool('video',{op:'get'}).then(function(state){
     try{
       if(state&&typeof state==='object'){
-        ctl.currentTime=state.currentTime;ctl.duration=state.duration;ctl.paused=state.paused;ctl.ended=state.ended;
+        ctl.found=!!state.found;ctl.currentTime=state.currentTime;ctl.duration=state.duration;ctl.paused=state.paused;ctl.ended=state.ended;
       }
     }catch(e){}
     return ctl;
@@ -1690,7 +1692,7 @@ function defaultNext(){
   return clickNextByText();
 }
 function defaultFullscreen(){
-  try{if(window.__tvFullscreen){window.__tvFullscreen.try();return true;}}catch(e){}
+  try{if(window.__tvFullscreen){if(window.__tvFullscreen.request)window.__tvFullscreen.request();else window.__tvFullscreen.try();return true;}}catch(e){}
   try{var v=findMainVideo();if(v){if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}}catch(e){}
   try{var de=document.documentElement;if(de&&de.requestFullscreen){var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}if(de&&de.webkitRequestFullscreen){de.webkitRequestFullscreen();return true;}}catch(e){}
   return false;
@@ -1975,7 +1977,7 @@ function applyPickResult(r){
   K.pickSelector=null;K.pickHandle=null;
 }
 function pickVideoInvoke(){
-  return invoke('pickVideo',[],function(){return null;}).then(function(r){applyPickResult(r);return r;}).catch(function(e){klog('pickVideo 失败：'+e);});
+  return invoke('pickVideo',[],function(){return null;}).then(function(r){applyPickResult(r);try{attachVideoEvents(findMainVideo());}catch(e){}return r;}).catch(function(e){klog('pickVideo 失败：'+e);});
 }
 function onHandshake(){
   postToFrame({type:'env',env:buildEnv()});
@@ -2269,12 +2271,14 @@ setInterval(function(){playAll();},1500);
             }
             int timeout = timeoutMs <= 0 ? 15000 : Math.min(timeoutMs, 60000);
             if ("GET".equals(m) || "HEAD".equals(m)) {
-                // 复用 HttpFetcher 的 SSRF / 重定向 / gzip 逻辑
-                HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, headers, timeout, timeout);
-                out.put("ok", true);
-                out.put("status", 200);
-                out.put("body", new String(f.data, f.charset != null ? f.charset : "UTF-8"));
+                // 复用 HttpFetcher 的 SSRF / 重定向 / gzip 逻辑；跨主机重定向由 HttpFetcher 剥离 Cookie/Authorization
+                HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, headers, timeout, timeout, HttpFetcher.MAX_RESPONSE_BYTES, m);
+                boolean ok2xx = f.status >= 200 && f.status < 300;
+                out.put("ok", ok2xx);
+                out.put("status", f.status);
+                out.put("body", "HEAD".equals(m) ? "" : new String(f.data, f.charset != null ? f.charset : "UTF-8"));
                 out.put("charset", f.charset != null ? f.charset : "UTF-8");
+                if (!ok2xx) out.put("error", "HTTP " + f.status);
                 return out;
             }
             // 非 GET：normalizeIdnPublic 内做公网 SSRF 校验；不跟随重定向
@@ -2616,18 +2620,22 @@ setInterval(function(){playAll();},1500);
                     return true;
                 }
                 // 浏览器全屏 / 网页全屏 / CSS 伪全屏状态：先让页面退出全屏（不翻历史）
+                if (backPending) return true;
                 if (webView != null) {
+                    backPending = true;
                     try {
                         webView.evaluateJavascript(
                                 "(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement){if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();return true;}"
                                         + "if(window.__tvFullscreen&&window.__tvFullscreen.exit){return !!window.__tvFullscreen.exit();}return false;})()",
                                 value -> {
+                                    backPending = false;
                                     boolean consumed = value != null && "true".equals(value.trim());
                                     if (!consumed) {
                                         navigateBack();
                                     }
                                 });
                     } catch (Exception e) {
+                        backPending = false;
                         navigateBack();
                     }
                 } else {
@@ -2675,11 +2683,11 @@ setInterval(function(){playAll();},1500);
     private void tapWebViewAt(float cssX, float cssY) {
         if (webView == null) return;
         try {
-            float scale = webView.getScale();
+            float scale = getResources().getDisplayMetrics().density;
             if (scale <= 0.01f) scale = 1f;
             long t = android.os.SystemClock.uptimeMillis();
             android.view.MotionEvent down = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, cssX * scale, cssY * scale, 0);
-            android.view.MotionEvent up = android.view.MotionEvent.obtain(t, t + 60, android.view.MotionEvent.ACTION_UP, cssX * scale, cssY * scale, 0);
+            final android.view.MotionEvent up = android.view.MotionEvent.obtain(t, t + 60, android.view.MotionEvent.ACTION_UP, cssX * scale, cssY * scale, 0);
             webView.dispatchTouchEvent(down);
             webView.postDelayed(new Runnable() {
                 @Override
@@ -2687,6 +2695,7 @@ setInterval(function(){playAll();},1500);
                     try {
                         if (webView != null) webView.dispatchTouchEvent(up);
                     } catch (Exception ignored) { }
+                    try { up.recycle(); } catch (Exception ignored) { }
                 }
             }, 60);
             down.recycle();

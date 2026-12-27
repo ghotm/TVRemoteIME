@@ -64,7 +64,6 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/plugins":
                 case "/browser/installLocal":
                 case "/browser/open":
-                case "/browser/cookie":
                 case "/browser/cookieClear":
                     return true;
             }
@@ -97,8 +96,6 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(handleInstallLocal(params, files));
                 case "/browser/open":
                     return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext"), params.get("pluginId")));
-                case "/browser/cookie":
-                    return jsonResponse(handleSetCookie(params.get("url"), params.get("cookie")));
                 case "/browser/cookieClear":
                     return jsonResponse(handleClearCookie(params.get("url")));
                 default:
@@ -193,6 +190,15 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 return ok ? messageJson("ok", "顺序已保存").toString() : errorJson("排序失败").toString();
             }
             if ("checkUpdates".equals(action)) {
+                // 先刷新所有仓库快照（失败保留旧快照并记录 lastError），再比对版本
+                JSONArray repos = pluginStore.listRepositories();
+                for (int i = 0; i < repos.length(); i++) {
+                    JSONObject r = repos.optJSONObject(i);
+                    if (r == null) continue;
+                    String rid = r.optString("id", "");
+                    if (rid.isEmpty()) continue;
+                    try { pluginStore.refreshRepository(rid); } catch (Exception ignored) { }
+                }
                 JSONArray updates = new JSONArray();
                 JSONArray installed = pluginStore.listInstalledPlugins();
                 JSONArray catalog = pluginStore.getCatalog();
@@ -226,8 +232,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 return out.toString();
             }
             if ("clearData".equals(action)) {
-                pluginStore.clearUserdata(params.get("id"));
-                return messageJson("ok", "插件数据已清除").toString();
+                boolean cleared = pluginStore.clearUserdata(params.get("id"));
+                return cleared ? messageJson("ok", "插件数据已清除").toString() : errorJson("插件标识非法").toString();
             }
             return errorJson("未知操作").toString();
         } catch (Exception e) {

@@ -54,7 +54,7 @@ public class PluginStore {
     public static final int KERNEL_VERSION = 1;
     private static final Set<String> CAPABILITIES = new HashSet<>(Arrays.asList(
             "ok", "play", "pause", "togglePlay", "seek", "next", "prev",
-            "fullscreen", "pickVideo", "episodes", "playEpisode", "onPageLoaded"));
+            "fullscreen", "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"));
 
     private static final Object GLOBAL_LOCK = new Object();
 
@@ -277,9 +277,9 @@ public class PluginStore {
         if (name.isEmpty()) name = "未命名仓库";
         JSONArray plugins = m.optJSONArray("plugins");
         if (plugins == null) throw new IOException("仓库清单缺少 plugins 数组");
-        if (plugins.length() > MAX_REPO_PLUGINS) throw new IOException("仓库插件数量超过上限");
         JSONArray cleanPlugins = new JSONArray();
-        for (int i = 0; i < plugins.length(); i++) {
+        int limit = Math.min(plugins.length(), (int) MAX_REPO_PLUGINS);
+        for (int i = 0; i < limit; i++) {
             JSONObject p = plugins.optJSONObject(i);
             if (p == null) continue;
             String id = p.optString("id", "");
@@ -330,7 +330,14 @@ public class PluginStore {
     }
 
     private String fetchText(String url) throws IOException {
-        return HttpFetcher.fetch(url, null, 8000, 8000);
+        HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, null, 8000, 8000, MAX_MANIFEST_BYTES);
+        if (f.status < 200 || f.status >= 300) throw new IOException("HTTP " + f.status + "：" + url);
+        return new String(f.data, f.charset != null ? f.charset : "UTF-8");
+    }
+
+    private static void requireOkStatus(HttpFetcher.Fetched f, String what) throws IOException {
+        if (f == null) throw new IOException(what + "失败");
+        if (f.status < 200 || f.status >= 300) throw new IOException(what + "失败（HTTP " + f.status + "）");
     }
 
     /** 添加仓库：拉取仓库清单并保存快照。 */
@@ -653,6 +660,7 @@ public class PluginStore {
 
     /** 从仓库快照安装插件（同仓库可更新；跨来源需 switchSource=true）。 */
     public JSONObject installFromRepo(String repoId, String pluginId, boolean switchSource) throws IOException {
+        if (repoId == null || !repoId.matches("[A-Za-z0-9_-]{1,64}")) throw new IOException("仓库标识非法");
         JSONObject entry;
         String manifestRel;
         String scriptRel;
@@ -676,6 +684,7 @@ public class PluginStore {
         String manifestUrl = resolveUrl(repoUrl, manifestRel.isEmpty() ? ("plugins/" + pluginId + "/plugin.json") : manifestRel);
         validateHttpUrl(manifestUrl);
         HttpFetcher.Fetched mf = HttpFetcher.fetchBytes(manifestUrl, null, 10000, 15000, MAX_MANIFEST_BYTES);
+        requireOkStatus(mf, "下载插件清单");
         JSONObject manifest;
         try {
             manifest = new JSONObject(new String(mf.data, "UTF-8"));
@@ -691,12 +700,15 @@ public class PluginStore {
             scriptUrl = resolveUrl(manifestUrl, s);
         }
         byte[] script = new byte[0];
+        boolean hasCaps = manifest.optJSONArray("capabilities") != null && manifest.optJSONArray("capabilities").length() > 0;
         if (scriptUrl != null) {
             try {
                 HttpFetcher.Fetched sf = HttpFetcher.fetchBytes(scriptUrl, null, 10000, 15000, MAX_SCRIPT_BYTES);
+                requireOkStatus(sf, "下载插件脚本");
                 script = sf.data;
             } catch (IOException e) {
-                Log.w(TAG, "下载插件脚本失败（可能是纯数据插件）：" + scriptUrl + " " + e.getMessage());
+                if (hasCaps) throw new IOException("下载插件脚本失败：" + e.getMessage());
+                Log.w(TAG, "下载插件脚本失败（纯数据插件，忽略）：" + scriptUrl + " " + e.getMessage());
             }
         }
         synchronized (GLOBAL_LOCK) {
@@ -737,7 +749,9 @@ public class PluginStore {
     /** 通过单插件清单 URL 安装（辅）。 */
     public JSONObject installFromManifestUrl(String url) throws IOException {
         validateHttpUrl(url);
-        String body = new String(HttpFetcher.fetchBytes(url, null, 10000, 15000, MAX_MANIFEST_BYTES).data, "UTF-8");
+        HttpFetcher.Fetched mf = HttpFetcher.fetchBytes(url, null, 10000, 15000, MAX_MANIFEST_BYTES);
+        requireOkStatus(mf, "下载插件清单");
+        String body = new String(mf.data, mf.charset != null ? mf.charset : "UTF-8");
         JSONObject manifest;
         try { manifest = validateManifest(new JSONObject(body), null); }
         catch (Exception e) { throw new IOException("插件清单无效：" + e.getMessage()); }
@@ -745,10 +759,14 @@ public class PluginStore {
         String scriptRel = manifest.optString("script", "main.js");
         String scriptUrl = resolveUrl(url, scriptRel);
         byte[] script = new byte[0];
+        boolean hasCaps = manifest.optJSONArray("capabilities") != null && manifest.optJSONArray("capabilities").length() > 0;
         try {
-            script = HttpFetcher.fetchBytes(scriptUrl, null, 10000, 15000, MAX_SCRIPT_BYTES).data;
+            HttpFetcher.Fetched sf = HttpFetcher.fetchBytes(scriptUrl, null, 10000, 15000, MAX_SCRIPT_BYTES);
+            requireOkStatus(sf, "下载插件脚本");
+            script = sf.data;
         } catch (IOException e) {
-            Log.w(TAG, "下载插件脚本失败：" + e.getMessage());
+            if (hasCaps) throw new IOException("下载插件脚本失败：" + e.getMessage());
+            Log.w(TAG, "下载插件脚本失败（纯数据插件，忽略）：" + e.getMessage());
         }
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
@@ -780,7 +798,7 @@ public class PluginStore {
     public JSONObject installFromZip(File zipFile) throws IOException {
         if (zipFile == null || !zipFile.exists()) throw new IOException("上传文件不存在");
         if (zipFile.length() > MAX_ZIP_TOTAL) throw new IOException("zip 文件过大");
-        File tmpExtract = new File(updateDir, "zip_extract.tmp");
+        File tmpExtract = new File(updateDir, "zip_extract_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 100000) + ".tmp");
         deleteRecursive(tmpExtract);
         if (!tmpExtract.mkdirs()) throw new IOException("无法创建解压目录");
         try {
@@ -809,11 +827,13 @@ public class PluginStore {
                     String canonOut = out.getCanonicalPath();
                     String canonBase = tmpExtract.getCanonicalPath() + File.separator;
                     if (!canonOut.startsWith(canonBase)) throw new IOException("zip 路径穿越：" + name);
-                    total += Math.max(0, size);
-                    if (total > MAX_ZIP_TOTAL) throw new IOException("zip 解压总量过大");
                     try (InputStream in = zf.getInputStream(e)) {
                         copyLimited(in, out, MAX_ZIP_SINGLE);
                     }
+                    long actual = out.length();
+                    if (actual > MAX_ZIP_SINGLE) throw new IOException("zip 内单个文件过大");
+                    total += actual;
+                    if (total > MAX_ZIP_TOTAL) throw new IOException("zip 解压总量过大");
                 }
             } finally {
                 zf.close();
@@ -911,7 +931,8 @@ public class PluginStore {
         }
     }
 
-    public void clearUserdata(String id) {
+    public boolean clearUserdata(String id) {
+        if (!isValidId(id)) return false;
         deleteRecursive(getUserdataDir(id));
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
@@ -923,6 +944,7 @@ public class PluginStore {
                 } catch (Exception ignored) { }
             }
         }
+        return true;
     }
 
     public JSONObject updatePlugin(String id) throws IOException {
@@ -1044,9 +1066,12 @@ public class PluginStore {
                     }
                 }
                 java.util.LinkedHashMap<String, JSONArray> byCat = new java.util.LinkedHashMap<>();
+                Set<String> seenUrls = new HashSet<>();
                 for (int c = 0; c < chs.length(); c++) {
                     JSONObject ch = chs.optJSONObject(c);
                     if (ch == null) continue;
+                    String normU = ch.optString("url", "").trim().toLowerCase();
+                    if (!normU.isEmpty() && !seenUrls.add(normU)) continue;
                     String cat = ch.optString("category", "default");
                     if (cat.isEmpty()) cat = "default";
                     if (!catNames.containsKey(cat)) catNames.put(cat, cat);
@@ -1085,6 +1110,7 @@ public class PluginStore {
                     groupsOut.put(g);
                 }
             }
+            result.put("code", 0);
             result.put("categories", catsOut);
             result.put("data", groupsOut);
             result.put("version", 1);
@@ -1093,10 +1119,17 @@ public class PluginStore {
         return result;
     }
 
+    private static String[] parseVersionParts(String v) {
+        String[] raw = (v == null ? "" : v).trim().split("[^0-9]+");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String s : raw) { if (s != null && !s.isEmpty()) out.add(s); }
+        return out.toArray(new String[0]);
+    }
+
     /** 语义化版本比较：返回 a>b 正数，a<b 负数，相等 0。 */
     public static int compareVersions(String a, String b) {
-        String[] pa = (a == null ? "" : a).split("[^0-9]+");
-        String[] pb = (b == null ? "" : b).split("[^0-9]+");
+        String[] pa = parseVersionParts(a);
+        String[] pb = parseVersionParts(b);
         int n = Math.max(pa.length, pb.length);
         for (int i = 0; i < n; i++) {
             long va = 0, vb = 0;
