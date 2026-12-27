@@ -581,8 +581,8 @@ public class BrowserActivity extends Activity {
     /**
      * 自动全屏脚本块（独立于自动播放）：
      * - 多次重试尝试（覆盖视频延迟加载/控件延迟出现的网站）
-     * - 步骤：点击页面「全屏」按钮 → requestFullscreen → 真实触摸点击全屏按钮（授予 user activation，
-     *   Chrome 83 WebView 的 requestFullscreen 需要手势）→ CSS 伪全屏兜底
+     * - 步骤：点击页面「全屏」按钮 → 真实触摸点击全屏按钮（授予 user activation，
+     *   Chrome 83 WebView 的 requestFullscreen 需要手势）→ requestFullscreen → CSS 伪全屏兜底
      * - 仅在 video 就绪后尝试；已处于全屏或用户手动退出全屏（EXITED）后不再强制
      */
     private static String buildFullscreenEngineJs() {
@@ -607,13 +607,36 @@ public class BrowserActivity extends Activity {
                 + "    if(el.webkitEnterFullscreen){el.webkitEnterFullscreen();return true;}}catch(e){}\n"
                 + "  return false;\n"
                 + "}\n"
-                + "function cssExit(){try{var els=document.querySelectorAll('[data-tvfs]');for(var i=0;i<els.length;i++){var e=els[i];e.style.cssText=e.__tvfsOld||'';try{delete e.dataset.tvfs;}catch(x){}}document.documentElement.style.overflow='';if(document.body)document.body.style.overflow='';CSS_FS=false;return true;}catch(e){return false;}}\n"
+                // 参考 utao 的做法：给播放器容器注入固定定位样式铺满视口（CSS 全屏不依赖用户手势/全屏按钮，Chrome 83 WebView 也可靠），
+                // 并隐藏 video 原生控件避免遮挡页面自己的控制条。
+                + "function injectCss(){\n"
+                + "  if(document.getElementById('__tvfs_style'))return;\n"
+                + "  var st=document.createElement('style');st.id='__tvfs_style';\n"
+                + "  st.textContent='[data-tvfs=\"1\"]{position:fixed!important;z-index:2147483000!important;width:100vw!important;height:100vh!important;top:0!important;left:0!important;right:0!important;bottom:0!important;margin:0!important;background:#000!important;}'\n"
+                + "    +'[data-tvfs=\"1\"] video{width:100%!important;height:100%!important;object-fit:contain!important;}'\n"
+                + "    +'video::-webkit-media-controls{display:none!important;}video::-webkit-media-controls-enclosure{display:none!important;}video::-webkit-media-controls-panel{display:none!important;}video::-internal-media-controls-overlay-cast-button{display:none!important;}'\n"
+                + "    +'html[data-tvfs-html=\"1\"],html[data-tvfs-html=\"1\"] body{overflow:hidden!important;}'\n"
+                + "    +'[data-tvfs-hide=\"1\"]{display:none!important;}';\n"
+                + "  (document.head||document.documentElement).appendChild(st);\n"
+                + "}\n"
+                + "function cssExit(){try{var els=document.querySelectorAll('[data-tvfs]');for(var i=0;i<els.length;i++){var e=els[i];e.style.cssText=e.__tvfsOld||'';try{delete e.dataset.tvfs;}catch(x){}}var hs=document.querySelectorAll('[data-tvfs-hide]');for(var j=0;j<hs.length;j++){try{delete hs[j].dataset.tvfsHide;}catch(x2){}}try{delete document.documentElement.dataset.tvfsHtml;}catch(x3){}CSS_FS=false;return true;}catch(e){return false;}}\n"
+                // 找播放器容器：按站点/常见容器选择器优先，其次从 video 往上看 class/id 像 player 的祖先，兜底用 video 本身
+                + "function pickPlayerContainer(v){\n"
+                + "  try{var sels=['#_video_player','#bilibili-player-wrap','#player-container','#video','#mgtv-player-wrap','#ykPlayer','.txp_player','.txp_videos_container','.video-js','#player','.fs-video','.player','.player-wrap','.bpx-player-container','#bilibili-player'];\n"
+                + "    for(var i=0;i<sels.length;i++){try{var e=document.querySelector(sels[i]);if(e&&visible(e)&&e.contains(v))return e;}catch(x){}}\n"
+                + "    var p=v.parentElement;for(var k=0;k<6&&p&&p!==document.body;k++){var c=(p.className||'')+' '+(p.id||'');if(/player|video|bpx|txp|yk|container|wrap|stage/i.test(c))return p;p=p.parentElement;}\n"
+                + "  }catch(e){}\n"
+                + "  return v;\n"
+                + "}\n"
                 + "function cssFakeFullscreen(){\n"
-                + "  try{var v=findVideo();if(!v)return false;var p=v.parentElement;for(var k=0;k<6&&p&&p!==document.body;k++){var c=(p.className||'')+'';if(/player|video|bpx|txp|player-wrap|wrapper|stage|container/i.test(c))break;p=p.parentElement;}\n"
-                + "    var target=(p&&p!==document.body)?p:v;\n"
-                + "    if(target&&target.dataset&&target.dataset.tvfs!=='1'){target.dataset.tvfs='1';target.__tvfsOld=target.getAttribute('style')||'';target.style.cssText=(target.style.cssText+'position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483000!important;background:#000!important;');}\n"
-                + "    document.documentElement.style.overflow='hidden';document.body.style.overflow='hidden';\n"
-                + "    if(v.videoWidth&&v.videoHeight){var s=Math.min((window.innerWidth||1920)/(v.videoWidth||16),(window.innerHeight||1080)/(v.videoHeight||9));v.style.width=Math.round((v.videoWidth||16)*s)+'px';v.style.height=Math.round((v.videoHeight||9)*s)+'px';}\n"
+                + "  try{var v=findVideo();if(!v)return false;\n"
+                + "    injectCss();\n"
+                + "    var target=pickPlayerContainer(v);\n"
+                + "    if(target&&target!==document.body&&target!==document.documentElement){target.dataset.tvfs='1';target.__tvfsOld=target.getAttribute('style')||'';}\n"
+                + "    // 隐藏页面顶部导航/右侧频道栏等干扰元素（针对央视网/卫视类页面，不影响播放器容器内部）\n"
+                + "    var hides=['.header_nav','.nav_wrapper_bg','.retrieve','.kj','.gwA18043_ind01','.bpx-player-sending-bar','.videoFull'];var tn=target;\n"
+                + "    for(var i=0;i<hides.length;i++){try{var hs=document.querySelectorAll(hides[i]);for(var j=0;j<hs.length;j++){if(tn&&hs[j].contains(tn))continue;hs[j].dataset.tvfsHide='1';}}catch(x){}}\n"
+                + "    document.documentElement.dataset.tvfsHtml='1';\n"
                 + "    CSS_FS=true;return true;}catch(e){return false;}\n"
                 + "}\n"
                 + "function tryFullscreen(){\n"
@@ -622,17 +645,20 @@ public class BrowserActivity extends Activity {
                 + "  var v=findVideo();if(!v)return;\n"
                 + "  if(!(v.readyState>=2)&&!(v.currentTime>0))return;\n"
                 + "  attempts++;\n"
-                + "  try{if(!FS_CLICKED){var btn=findFullscreenBtn();if(btn){FS_CLICKED=true;btn.click();}}\n"
+                + "  try{\n"
+                + "    // CSS 全屏优先（utao 思路）：无需用户手势，播放器容器直接铺满视口\n"
+                + "    if(!CSS_FS&&attempts>=2){cssFakeFullscreen();}\n"
+                + "    if(!FS_CLICKED){var btn=findFullscreenBtn();if(btn){FS_CLICKED=true;btn.click();}}\n"
                 + "    if(!nativeFs()&&window.__tvNativeTouch){window.__tvNativeTouch.fullscreen();}\n"
                 + "    if(nativeFs())return;\n"
-                + "    if(!nativeFs()&&attempts>=4){requestFs(v);requestFs(document.documentElement);}\n"
-                + "    if(!nativeFs()&&attempts>=6&&!CSS_FS){cssFakeFullscreen();}\n"
-                + "    if(attempts>=MAX_ATTEMPTS){if(!nativeFs()&&!CSS_FS)cssFakeFullscreen();return;}\n"
+                + "    if(!CSS_FS&&attempts>=4){cssFakeFullscreen();}\n"
+                + "    if(!nativeFs()&&attempts>=8&&!CSS_FS){requestFs(v);requestFs(document.documentElement);}\n"
+                + "    if(attempts>=MAX_ATTEMPTS&&!CSS_FS){cssFakeFullscreen();}\n"
                 + "    if(!nativeFs()&&!CSS_FS)setTimeout(function(){try{tick();}catch(e){}},2000);\n"
                 + "  }catch(e){}\n"
                 + "}\n"
                 + "function tick(){try{tryFullscreen();}catch(e){}}\n"
-                + "document.addEventListener('fullscreenchange',function(){if(nativeFs()){FS_EXIT_INIT=true;return;}if(FS_EXIT_INIT&&!CSS_FS){EXITED=true;FS_EXIT_INIT=false;}});\n"
+                + "document.addEventListener('fullscreenchange',function(){var n=nativeFs();if(n){FS_EXIT_INIT=true;return;}if(FS_EXIT_INIT&&!CSS_FS){EXITED=true;FS_EXIT_INIT=false;}});\n"
                 + "window.__tvFsExit=function(){EXITED=true;};\n"
                 + "window.__tvFullscreen={try:tick,exit:function(){EXITED=true;var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
                 + "setInterval(tick,1500);\n"
