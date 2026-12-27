@@ -90,6 +90,11 @@
       var mergeBusy = ref(false);
       var restoreBusyFile = ref('');
       var livePollTimer = null;
+      var subs = ref([]);
+      var subName = ref('');
+      var subUrl = ref('');
+      var subBusy = ref(false);
+      var subsLoaded = ref(false);
 
       function playUrlNow() {
         var url = (playUrl.value || '').trim();
@@ -181,6 +186,7 @@
         liveOpen.value = !liveOpen.value;
         if (liveOpen.value) {
           loadLive(false);
+          loadSubscriptions();
           nextTick(function () {
             var el = document.getElementById('tvLivePanel');
             if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -290,6 +296,41 @@
             else api.toast.err('删除失败：' + (data.msg || '未知错误'));
           }).catch(function () {});
       }
+      function loadSubscriptions() {
+        api.get('/live/subscriptions', null, { silent: true }).then(function (data) {
+          if (data && data.list) { subs.value = data.list; subsLoaded.value = true; }
+        });
+      }
+      function addSubscription() {
+        var n = (subName.value || '').trim();
+        var u = (subUrl.value || '').trim();
+        if (!n) { api.toast.warn('请输入订阅名称'); return; }
+        if (!/^https?:\/\//i.test(u)) { api.toast.warn('请输入以 http:// 或 https:// 开头的订阅地址'); return; }
+        subBusy.value = true;
+        api.post('/live/addSubscription', { name: n, url: u }, { timeout: 60000 }).then(function (data) {
+          subBusy.value = false;
+          if (!data) { liveStatusMsg('订阅失败'); return; }
+          if (data.code === 'ok') {
+            subName.value = ''; subUrl.value = '';
+            api.toast.ok(data.msg || '已添加订阅');
+            loadSubscriptions();
+            loadLive(false);
+          } else {
+            api.toast.err('订阅失败：' + (data.msg || '未知错误'));
+          }
+        });
+      }
+      function removeSubscription(it) {
+        if (!it || !it.key) return;
+        ElementPlus.ElMessageBox.confirm('确定删除订阅「' + (it.name || '') + '」吗？其生成的源也会一并移除。', '删除订阅', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+          .then(function () {
+            return api.post('/live/removeSubscription', { key: it.key });
+          }).then(function (data) {
+            if (!data) return;
+            if (data.code === 'ok') { api.toast.ok(data.msg || '已删除订阅'); loadSubscriptions(); loadLive(false); }
+            else api.toast.err('删除失败：' + (data.msg || '未知错误'));
+          }).catch(function () {});
+      }
       function loadBackups() {
         liveBackupsOpen.value = !liveBackupsOpen.value;
         if (!liveBackupsOpen.value) return;
@@ -332,7 +373,9 @@
         openLive: openLive, loadLive: loadLive, toggleLiveCheck: toggleLiveCheck, isLiveChecked: isLiveChecked,
         sourceState: sourceState, applyLive: applyLive, mergeLive: mergeLive, addLive: addLive, removeLive: removeLive,
         liveCheckable: liveCheckable, liveAllChecked: liveAllChecked, toggleLiveAll: toggleLiveAll,
-        loadBackups: loadBackups, restoreBackup: restoreBackup
+        loadBackups: loadBackups, restoreBackup: restoreBackup,
+        subs: subs, subName: subName, subUrl: subUrl, subBusy: subBusy, subsLoaded: subsLoaded,
+        loadSubscriptions: loadSubscriptions, addSubscription: addSubscription, removeSubscription: removeSubscription
       };
     },
     template:
@@ -382,6 +425,23 @@
       '        </div>' +
       '      </div>' +
 
+      '      <div class="tv-live-subcard">' +
+      '        <div class="tv-live-subhead">订阅直播源（tvbox 配置 / M3U / TXT）</div>' +
+      '        <div class="tv-live-add">' +
+      '          <el-input v-model="subName" size="large" placeholder="订阅名称，例如：我的直播订阅" aria-label="订阅名称"/>' +
+      '          <el-input v-model="subUrl" size="large" placeholder="tvbox 配置或 M3U/TXT 地址" aria-label="订阅地址"/>' +
+      '          <el-button size="large" type="primary" :loading="subBusy" @click="addSubscription"><tv-icon name="Plus" :size="18"/> 添加订阅</el-button>' +
+      '        </div>' +
+      '        <div v-if="subs.length" class="tv-live-subs">' +
+      '          <div v-for="it in subs" :key="it.key" class="tv-live-subitem">' +
+      '            <span class="tv-live-subname">{{ it.name }}<span class="tv-live-subkind">{{ it.kind === \'tvbox\' ? \'tvbox 配置\' : \'直播列表\' }}</span></span>' +
+      '            <span class="tv-live-suburl" :title="it.url">{{ it.url }}</span>' +
+      '            <el-button size="large" type="danger" plain @click="removeSubscription(it)">删除</el-button>' +
+      '          </div>' +
+      '        </div>' +
+      '        <div v-else class="tv-hint-text">添加订阅后，tvbox 配置会在每次刷新时自动重扫 lives[]；M3U/TXT 直链会立即生成一个可用源。</div>' +
+      '      </div>' +
+
       '      <div class="tv-live-add">' +
       '        <el-input v-model="addName" size="large" placeholder="源名称，例如：iptv-org 中文" aria-label="源名称"/>' +
       '        <el-input v-model="addUrl" size="large" placeholder="M3U/TXT 地址，例如 https://iptv-org.github.io/iptv/languages/zho.m3u" aria-label="源地址"/>' +
@@ -410,7 +470,7 @@
       '          </div>' +
       '          <div class="tv-live-actions">' +
       '            <el-button v-if="it.url" size="large" type="primary" :loading="applyBusyKey === it.key" @click="applyLive(it)">应用</el-button>' +
-      '            <el-button v-if="it.custom" size="large" type="danger" plain @click="removeLive(it)">删除</el-button>' +
+      '            <el-button v-if="it.url" size="large" type="danger" plain @click="removeLive(it)">删除</el-button>' +
       '          </div>' +
       '        </div>' +
       '      </div>' +

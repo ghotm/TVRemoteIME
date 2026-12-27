@@ -317,6 +317,13 @@ img { max-width: 100%; }
 .tv-live-backups { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--r-md); background: var(--c-warn-soft); }
 .tv-backup-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 16px; flex-wrap: wrap; }
 .tv-live-add { display: grid; grid-template-columns: minmax(150px, 240px) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tv-live-subcard { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 2px solid #B8DCF2; border-radius: var(--r-md); background: #F5FBFF; }
+.tv-live-subhead { font-size: 16px; font-weight: 800; color: var(--c-primary-dark); }
+.tv-live-subs { display: flex; flex-direction: column; gap: 8px; }
+.tv-live-subitem { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 2px solid var(--c-border); border-radius: 10px; background: #FFFFFF; flex-wrap: wrap; }
+.tv-live-subname { font-size: 16px; font-weight: 700; }
+.tv-live-subkind { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: #E0F2FE; color: var(--c-primary); font-size: 12px; font-weight: 700; }
+.tv-live-suburl { flex: 1; min-width: 0; font-size: 13px; color: var(--c-text-2); word-break: break-all; }
 .tv-live-list { display: flex; flex-direction: column; gap: 10px; }
 .tv-live-item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid var(--c-border); border-radius: var(--r-md); background: #FFFFFF; }
 .tv-live-item.is-warn { border-color: #E9B949; background: #FFFBEB; }
