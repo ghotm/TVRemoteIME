@@ -353,7 +353,12 @@ img { max-width: 100%; }
 .tv-movie-search, .tv-movie-sources { display: flex; flex-direction: column; gap: 16px; }
 .tv-movie-split { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
 .tv-movie-split.has-detail { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-.tv-movie-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.tv-movie-grid {
+	display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px;
+	/* 搜索结果固定高度：超出在列表内滚动，不把页面拉长 */
+	max-height: calc(100vh - 320px); min-height: 200px;
+	overflow-y: auto; -webkit-overflow-scrolling: touch; padding-right: 4px;
+}
 .tv-movie-card {
 	display: flex; align-items: stretch; gap: 10px; text-align: left;
 	padding: 10px; border: 2px solid var(--c-border); border-radius: var(--r-md);
