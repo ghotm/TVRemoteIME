@@ -744,16 +744,14 @@ public class LiveRequestProcesser implements RequestProcesser {
             }
             JSONArray list = cache != null ? cache.optJSONArray("list") : new JSONArray();
             // 重新添加同地址的自定义源时撤销墓碑，让刷新也能重建该扫描源
-            if (cache != null) {
-                JSONArray removed = cache.optJSONArray("removedUrls");
-                if (removed != null) {
-                    for (int j = removed.length() - 1; j >= 0; j--) {
-                        if (napi.equals(removed.optString(j, ""))) {
-                            removed.remove(j);
-                        }
+            JSONArray removed = cache != null ? cache.optJSONArray("removedUrls") : null;
+            if (removed != null) {
+                for (int j = removed.length() - 1; j >= 0; j--) {
+                    if (napi.equals(removed.optString(j, ""))) {
+                        removed.remove(j);
                     }
-                    cache.put("removedUrls", removed);
                 }
+                cache.put("removedUrls", removed);
             }
             JSONObject item = new JSONObject();
             item.put("key", sourceKey(url, "c"));
