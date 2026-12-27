@@ -47,6 +47,11 @@
 
       var configDraft = ref({ data: [] });
       var saveBusy = ref(false);
+      // 配置视图：表单编辑 / JSON 文本编辑 两种模式；支持本地上传 JSON 配置文件
+      var cfgMode = ref('form');          // form | json
+      var cfgJson = ref('');
+      var cfgJsonErr = ref('');
+      var cfgFileInput = ref(null);
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -190,6 +195,18 @@
         try { return JSON.parse(JSON.stringify(menu.value && menu.value.data ? { data: menu.value.data } : { data: [] })); }
         catch (e) { return { data: [] }; }
       }
+      function ensureCategoriesForDraft() {
+        var cats = [];
+        var seen = {};
+        var addCat = function (tag, name) {
+          if (!tag || seen[tag]) return;
+          seen[tag] = true;
+          cats.push({ tag: tag, name: name || tag });
+        };
+        (menu.value && menu.value.categories || []).forEach(function (c) { addCat(c.tag, c.name); });
+        configDraft.value.data.forEach(function (g) { if (g.category) addCat(g.category, categoryName(g.category)); });
+        return cats;
+      }
       function enterConfig() {
         // 菜单未加载完成时禁止进入配置，避免把未加载的空菜单保存回去清空内置频道
         if (!menuLoaded.value) {
@@ -198,7 +215,84 @@
           return;
         }
         configDraft.value = cloneMenu();
+        cfgMode.value = 'form';
+        cfgJsonErr.value = '';
         view.value = 'config';
+      }
+      // 切换到 JSON 文本模式：把当前表单草稿序列化为 JSON 文本
+      function setCfgMode(mode) {
+        if (mode === 'json') {
+          cfgJson.value = JSON.stringify({ categories: ensureCategoriesForDraft(), data: configDraft.value.data }, null, 2);
+          cfgJsonErr.value = '';
+        } else {
+          // 切回表单：先校验 JSON 是否可解析，解析成功则同步回草稿
+          if (!applyCfgJson()) return;
+        }
+        cfgMode.value = mode;
+      }
+      // 把 cfgJson 解析并校验后同步进 configDraft；失败时设置 cfgJsonErr 并返回 false
+      function applyCfgJson() {
+        var raw = (cfgJson.value || '').trim();
+        if (!raw) { cfgJsonErr.value = '配置内容为空'; return false; }
+        var obj;
+        try { obj = JSON.parse(raw); } catch (e) { cfgJsonErr.value = 'JSON 格式错误：' + e.message; return false; }
+        if (!obj || !Array.isArray(obj.data)) { cfgJsonErr.value = '缺少 data 数组（格式：{"categories":[...],"data":[{"tag":"...","name":"...","vods":[...]}]}）'; return false; }
+        for (var i = 0; i < obj.data.length; i++) {
+          var g = obj.data[i];
+          if (!g || typeof g !== 'object' || Array.isArray(g)) { cfgJsonErr.value = '第 ' + (i + 1) + ' 个分组格式不正确'; return false; }
+          if (g.vods !== undefined && !Array.isArray(g.vods)) { cfgJsonErr.value = '第 ' + (i + 1) + ' 个分组的 vods 应为数组'; return false; }
+        }
+        configDraft.value = { data: obj.data };
+        if (Array.isArray(obj.categories)) {
+          // 把 JSON 里的分类清单合并进 menu.categories 以便保存时带上
+          var merged = [];
+          var seen = {};
+          obj.categories.forEach(function (c) { if (c && c.tag && !seen[c.tag]) { seen[c.tag] = true; merged.push({ tag: c.tag, name: c.name || c.tag }); } });
+          (menu.value && menu.value.categories || []).forEach(function (c) { if (c && c.tag && !seen[c.tag]) { seen[c.tag] = true; merged.push({ tag: c.tag, name: c.name || c.tag }); } });
+          if (menu.value) menu.value.categories = merged;
+        }
+        cfgJsonErr.value = '';
+        return true;
+      }
+      // 导出当前配置为 JSON 下载
+      function exportConfig() {
+        if (cfgMode.value === 'json' && !applyCfgJson()) return;
+        var text = JSON.stringify({ categories: ensureCategoriesForDraft(), data: configDraft.value.data }, null, 2);
+        try {
+          var blob = new Blob([text], { type: 'application/json' });
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'browser_channels.json';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+          api.toast.ok('已导出配置文件 browser_channels.json');
+        } catch (e) {
+          api.toast.err('导出失败：' + e.message);
+        }
+      }
+      // 本地上传 JSON 配置文件：读取并校验后载入 JSON 文本模式
+      function pickConfigFile() {
+        if (cfgFileInput.value) cfgFileInput.value.value = '';
+        if (cfgFileInput.value) cfgFileInput.value.click();
+      }
+      function onConfigFileChange(ev) {
+        var f = ev && ev.target && ev.target.files && ev.target.files[0];
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          cfgJson.value = String(reader.result || '');
+          cfgJsonErr.value = '';
+          if (applyCfgJson()) {
+            cfgMode.value = 'json';
+            cfgJson.value = JSON.stringify({ categories: ensureCategoriesForDraft(), data: configDraft.value.data }, null, 2);
+            api.toast.ok('已读取配置文件：' + f.name + '（请检查内容后点「保存配置」生效）');
+          } else {
+            api.toast.err('导入失败：' + (cfgJsonErr.value || '格式不正确'));
+          }
+        };
+        reader.onerror = function () { api.toast.err('读取文件失败'); };
+        reader.readAsText(f, 'utf-8');
       }
       function addGroup() {
         var list = configDraft.value.data;
@@ -224,16 +318,11 @@
           api.toast.warn('频道菜单尚未加载完成，已取消保存（避免清空内置频道）');
           return;
         }
+        if (cfgMode.value === 'json') {
+          if (!applyCfgJson()) { api.toast.err('配置 JSON 有误：' + (cfgJsonErr.value || '格式不正确')); return; }
+        }
         // 保留已有分类清单 + 配置中出现的新分类标识
-        var cats = [];
-        var seen = {};
-        var addCat = function (tag, name) {
-          if (!tag || seen[tag]) return;
-          seen[tag] = true;
-          cats.push({ tag: tag, name: name || tag });
-        };
-        (menu.value && menu.value.categories || []).forEach(function (c) { addCat(c.tag, c.name); });
-        configDraft.value.data.forEach(function (g) { if (g.category) addCat(g.category, categoryName(g.category)); });
+        var cats = ensureCategoriesForDraft();
         saveBusy.value = true;
         api.post(api.urls.browserMenu, { menu: JSON.stringify({ data: configDraft.value.data, categories: cats }) }, { timeout: 60000 }).then(function (d) {
           saveBusy.value = false;
@@ -280,6 +369,8 @@
         activeTag: activeTag, search: search, autoNext: autoNext, openUrl: openUrl, openBusy: openBusy,
         cookieUrl: cookieUrl, cookieText: cookieText, cookieBusy: cookieBusy, cookieStatus: cookieStatus,
         configDraft: configDraft, saveBusy: saveBusy,
+        cfgMode: cfgMode, cfgJson: cfgJson, cfgJsonErr: cfgJsonErr, cfgFileInput: cfgFileInput,
+        setCfgMode: setCfgMode, applyCfgJson: applyCfgJson, exportConfig: exportConfig, pickConfigFile: pickConfigFile, onConfigFileChange: onConfigFileChange,
         groups: groups, categories: categories, categoryGroups: categoryGroups, catGroupCounts: catGroupCounts,
         activeCat: activeCat, selectCategory: selectCategory, categoryName: categoryName, activeGroup: activeGroup, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
         loadMenu: loadMenu, selectTag: selectTag, openChannel: openChannel, openLogin: openLogin, openAnyUrl: openAnyUrl,
@@ -368,11 +459,24 @@
       '  <template v-else-if="view === \'config\'">' +
       '    <tv-card title="自定义频道配置" icon="Setting">' +
       '      <template #extra>' +
-      '        <div class="tv-row tv-row-gap">' +
-      '          <el-button size="large" @click="addGroup"><tv-icon name="Plus" :size="18"/> 新增分组</el-button>' +
+      '        <div class="tv-row tv-row-wrap tv-row-gap">' +
+      '          <span class="tv-seg tv-row-gap">' +
+      '            <button type="button" class="tv-seg-btn" :class="{ active: cfgMode === \'form\' }" @click="setCfgMode(\'form\')">表单编辑</button>' +
+      '            <button type="button" class="tv-seg-btn" :class="{ active: cfgMode === \'json\' }" @click="setCfgMode(\'json\')">配置文件（JSON）</button>' +
+      '          </span>' +
+      '          <el-button v-if="cfgMode === \'form\'" size="large" @click="addGroup"><tv-icon name="Plus" :size="18"/> 新增分组</el-button>' +
+      '          <el-button size="large" @click="pickConfigFile"><tv-icon name="Upload" :size="18"/> 上传配置文件</el-button>' +
+      '          <el-button size="large" @click="exportConfig"><tv-icon name="Download" :size="18"/> 导出配置</el-button>' +
       '          <el-button size="large" type="primary" :loading="saveBusy" @click="saveConfig"><tv-icon name="Check" :size="18"/> 保存配置</el-button>' +
+      '          <input ref="cfgFileInput" type="file" accept=".json,application/json" class="tv-hidden-input" @change="onConfigFileChange">' +
       '        </div>' +
       '      </template>' +
+      '      <template v-if="cfgMode === \'json\'">' +
+      '        <p class="tv-hint-text">直接编辑配置文件内容（JSON）：<code>{"categories":[{"tag":"cctv","name":"央视"}],"data":[{"tag":"cctv","name":"央视","category":"cctv","vods":[{"name":"频道名","url":"https://..."}]}]}</code>。可点「上传配置文件」选择本地 JSON 文件载入，改完点「保存配置」生效。</p>' +
+      '        <el-input v-model="cfgJson" type="textarea" :rows="22" class="tv-mt tv-browser-cfg-json" placeholder="在此粘贴或编辑 JSON 配置" aria-label="配置 JSON" @input="cfgJsonErr = \'\'" />' +
+      '        <el-alert v-if="cfgJsonErr" class="tv-mt" type="error" :closable="false" show-icon :title="cfgJsonErr" />' +
+      '      </template>' +
+      '      <template v-else>' +
       '      <p class="tv-hint-text">每个频道可填：名称、网址；可选「登录页地址」（点「登录」时电视打开它扫码）、「自定义自动播放 JS」（不填用内置自动播放）、「下一集选择器」（可选 CSS 选择器，用于自动连播定位下一集按钮）。</p>' +
       '      <div v-for="(g, gi) in configDraft.data" :key="gi" class="tv-browser-cfg-group">' +
       '        <div class="tv-row tv-row-gap tv-browser-cfg-head">' +
@@ -396,7 +500,8 @@
       '        </div>' +
       '        <div v-if="!(g.vods || []).length" class="tv-hint-text">该分组暂无频道，点「新增频道」添加</div>' +
       '      </div>' +
-      '      <tv-empty v-if="!configDraft.data.length" icon="Setting" text="暂无配置" hint="点「新增分组」开始配置"/>' +
+      '      <tv-empty v-if="!configDraft.data.length" icon="Setting" text="暂无配置" hint="点「新增分组」开始配置，或点「上传配置文件」导入 JSON"/>' +
+      '      </template>' +
       '    </tv-card>' +
       '  </template>' +
 
