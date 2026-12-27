@@ -89,6 +89,96 @@ public class BrowserActivity extends Activity {
         }
     }
 
+    /**
+     * 由插件脚本调用的原生跨域请求桥：__tvNativeRequest.request(reqId, url, method, headersJson, body, timeoutMs)
+     * 请求完成后回调 window.__tvNativeResolve(reqId, resultJson)。
+     * 复用 HttpFetcher（超时、gzip、重定向、SSRF 公网校验）；Cookie 由 CookieManager 按 url 带来。
+     */
+    private final class NativeRequestBridge {
+        @android.webkit.JavascriptInterface
+        public void request(final String reqId, final String url, final String method, final String headersJson,
+                            final String body, final int timeoutMs) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final JSONObject res = doNativeRequest(url, method, headersJson, body, timeoutMs);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView != null) {
+                                String js = "window.__tvNativeResolve&&window.__tvNativeResolve(" + JSONObject.quote(reqId) + "," + JSONObject.quote(res.toString()) + ");";
+                                try { webView.evaluateJavascript(js, null); } catch (Exception ignored) { }
+                            }
+                        }
+                    });
+                }
+            }, "tv-native-request").start();
+        }
+    }
+
+    /** 在后台线程执行 GET/POST 等请求（HttpFetcher 仅 GET：POST 用 HttpURLConnection 自行实现）。 */
+    private JSONObject doNativeRequest(String url, String method, String headersJson, String body, int timeoutMs) {
+        JSONObject out = new JSONObject();
+        try {
+            if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+                out.put("ok", false); out.put("error", "仅支持 http/https"); return out;
+            }
+            String m = method == null || method.isEmpty() ? "GET" : method.toUpperCase();
+            java.util.Map<String, String> headers = new java.util.HashMap<>();
+            if (headersJson != null && !headersJson.isEmpty()) {
+                try {
+                    JSONObject ho = new JSONObject(headersJson);
+                    java.util.Iterator<String> it = ho.keys();
+                    while (it.hasNext()) { String k = it.next(); headers.put(k, ho.optString(k, "")); }
+                } catch (Exception ignored) { }
+            }
+            int timeout = timeoutMs <= 0 ? 15000 : Math.min(timeoutMs, 60000);
+            if ("GET".equals(m) || "HEAD".equals(m)) {
+                // 复用 HttpFetcher 的 SSRF/重定向/gzip 逻辑
+                com.android.tvremoteime.http.HttpFetcher.Fetched f = com.android.tvremoteime.http.HttpFetcher.fetchBytes(url, headers, timeout, timeout);
+                out.put("ok", true);
+                out.put("status", 200);
+                out.put("body", new String(f.data, f.charset != null ? f.charset : "UTF-8"));
+                out.put("charset", f.charset != null ? f.charset : "UTF-8");
+                return out;
+            }
+            // 非 GET：手动 new URL 做 SSRF 校验 + POST
+            java.net.URL u = new java.net.URL(com.android.tvremoteime.http.HttpFetcher.normalizeIdnPublic(url));
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            conn.setRequestMethod(m);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+            for (java.util.Map.Entry<String, String> e : headers.entrySet()) {
+                conn.setRequestProperty(e.getKey(), e.getValue());
+            }
+            if (body != null && !body.isEmpty()) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", headers.containsKey("Content-Type") ? headers.get("Content-Type") : "application/json; charset=utf-8");
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(body.getBytes("UTF-8"));
+                }
+            }
+            int code = conn.getResponseCode();
+            java.io.InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192]; int n;
+                while ((n = in.read(buf)) > 0) { bos.write(buf, 0, n); if (bos.size() > 8 * 1024 * 1024) break; }
+                in.close();
+            }
+            conn.disconnect();
+            out.put("ok", code >= 200 && code < 400);
+            out.put("status", code);
+            out.put("body", new String(bos.toByteArray(), "UTF-8"));
+            return out;
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); } catch (Exception ignored) { }
+            return out;
+        }
+    }
+
     private static final class ChannelItem {
         String name;
         String url;
@@ -221,6 +311,7 @@ public class BrowserActivity extends Activity {
         });
 
         webView.addJavascriptInterface(new NativeTouchBridge(), "__tvNativeTouch");
+        webView.addJavascriptInterface(new NativeRequestBridge(), "__tvNativeRequest");
         webView.setBackgroundColor(Color.BLACK);
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);
@@ -738,7 +829,18 @@ public class BrowserActivity extends Activity {
                 + "}\n"
                 + "function prev(){try{return clickPrevByText();}catch(e){}return false;}\n"
                 + "function ok(){try{if(clickPlayBtn()){return true;}}catch(e){}return togglePlay();}\n"
-                + "window.__tvBrowser={next:next,visible:visible,fullscreen:fullscreen,togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev,ok:ok};\n"
+                // 声明式插件分发：用户自定义 js 可设置 window.__tvBrowserPlugin = { ok:fn, next:fn, ... }；
+                // 未声明的方法回退内置默认实现；插件抛异常时记日志并回退内置，避免影响播放。
+                + "window.__tvBrowserPlugin=window.__tvBrowserPlugin||null;\n"
+                + "function __tvCall(name,args,fallback){\n"
+                + "  var p=window.__tvBrowserPlugin;\n"
+                + "  if(p&&typeof p[name]==='function'){try{var r=p[name].apply(p,args||[]);return r;}catch(e){try{console.log('TVBrowser plugin '+name+' error',e);}catch(x){}}}\n"
+                + "  return fallback();\n"
+                + "}\n"
+                + "window.__tvBrowser={next:function(){return __tvCall('next',[],next);},visible:visible,fullscreen:function(){return __tvCall('fullscreen',[],fullscreen);},togglePlay:function(){return __tvCall('togglePlay',[],togglePlay);},play:function(){return __tvCall('play',[],play);},pause:function(){return __tvCall('pause',[],pause);},seek:function(d){return __tvCall('seek',[d],function(){return seek(d);});},prev:function(){return __tvCall('prev',[],prev);},ok:function(){return __tvCall('ok',[],ok);}};\n"
+                + "window.__tvPending=window.__tvPending||{};window.__tvReqSeq=window.__tvReqSeq||0;\n"
+                + "window.__tvNativeResolve=window.__tvNativeResolve||function(rid,resStr){var p=window.__tvPending[rid];if(!p)return;delete window.__tvPending[rid];var r={};try{r=JSON.parse(resStr||'{}');}catch(e){}if(r&&r.ok){var out={ok:true,status:r.status||200,body:r.body||''};out.text=function(){return Promise.resolve(out.body);};out.json=function(){try{return Promise.resolve(JSON.parse(out.body));}catch(e){return Promise.reject(e);}};p.resolve(out);}else{p.resolve({ok:false,status:r.status||0,error:(r&&r.error)||'request failed',body:(r&&r.body)||''});}};\n"
+                + "window.__tvTool={request:function(url,opt){opt=opt||{};return new Promise(function(resolve,reject){var rid='r'+(++window.__tvReqSeq);window.__tvPending[rid]={resolve:resolve,reject:reject};try{if(window.__tvNativeRequest){window.__tvNativeRequest.request(rid,String(url||''),opt.method||'GET',JSON.stringify(opt.headers||{}),opt.body==null?'':String(opt.body),opt.timeout||15000);}else{delete window.__tvPending[rid];resolve({ok:false,status:0,error:'native request bridge unavailable'});}}catch(e){delete window.__tvPending[rid];resolve({ok:false,status:0,error:String(e)});}});}};\n"
                 + "})();";
     }
 
@@ -825,7 +927,13 @@ public class BrowserActivity extends Activity {
                 + "  if(SEL){try{var e=document.querySelector(SEL);if(e&&visible(e)){e.click();return;}}catch(e){}}\n"
                 + "  clickNextByText();\n"
                 + "}\n"
-                + "window.__tvBrowser={next:next,playAll:playAll,fullscreen:function(){if(window.__tvFullscreen)window.__tvFullscreen.try();return true;},togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev,ok:ok};\n"
+                + "window.__tvBrowserPlugin=window.__tvBrowserPlugin||null;\n"
+                + "function __tvCall(name,args,fallback){\n"
+                + "  var p=window.__tvBrowserPlugin;\n"
+                + "  if(p&&typeof p[name]==='function'){try{var r=p[name].apply(p,args||[]);return r;}catch(e){try{console.log('TVBrowser plugin '+name+' error',e);}catch(x){}}}\n"
+                + "  return fallback();\n"
+                + "}\n"
+                + "window.__tvBrowser={next:function(){return __tvCall('next',[],next);},playAll:playAll,fullscreen:function(){if(window.__tvFullscreen)window.__tvFullscreen.try();return true;},togglePlay:function(){return __tvCall('togglePlay',[],togglePlay);},play:function(){return __tvCall('play',[],play);},pause:function(){return __tvCall('pause',[],pause);},seek:function(d){return __tvCall('seek',[d],function(){return seek(d);});},prev:function(){return __tvCall('prev',[],prev);},ok:function(){return __tvCall('ok',[],ok);}};\n"
                 + "playAll();\n"
                 + "var iv=setInterval(function(){playAll();},1500);\n"
                 + "})();";

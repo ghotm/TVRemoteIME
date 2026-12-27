@@ -174,6 +174,13 @@ public class HttpFetcher {
     }
 
     /** 中文 IDN 域名转 ASCII（如 http://肥猫.net/ → http://xn--.../）。 */
+    /** 对外暴露：归一化 URL（IDN 转 ASCII）并做 SSRF 公网校验（供插件跨域请求桥使用）。 */
+    public static String normalizeIdnPublic(String urlString) throws IOException {
+        String u = normalizeIdn(urlString);
+        checkPublicUrl(u);
+        return u;
+    }
+
     private static String normalizeIdn(String urlString) throws IOException {
         try {
             URL u = new URL(urlString);
