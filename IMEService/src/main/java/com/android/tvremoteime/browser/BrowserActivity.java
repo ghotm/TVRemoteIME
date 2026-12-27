@@ -596,7 +596,15 @@ public class BrowserActivity extends Activity {
                 + "  if(clickNextByText())return;\n"
                 + "  nextUrlIncrement();\n"
                 + "}\n"
-                + "window.__tvBrowser={next:next,visible:visible};\n"
+                + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
+                + "function clickByFullscreenHint(){try{var sel='[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[aria-label*=全屏],[title*=全屏]';var els=document.querySelectorAll(sel);for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length<=8){el.click();return true;}}}catch(e){}return false;}\n"
+                + "function fullscreen(){try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
+                + "function togglePlay(){try{var v=findVideo();if(!v)return false;if(v.paused){v.play();}else{v.pause();}return true;}catch(e){return false;}}\n"
+                + "function play(){try{var v=findVideo();if(!v)return false;v.play();return true;}catch(e){return false;}}\n"
+                + "function pause(){try{var v=findVideo();if(!v)return false;v.pause();return true;}catch(e){return false;}}\n"
+                + "function seek(delta){try{var v=findVideo();if(!v)return false;var t=(isFinite(v.currentTime)?v.currentTime:0)+delta;if(t<0)t=0;if(isFinite(v.duration)&&v.duration>0&&t>v.duration)t=v.duration;v.currentTime=t;return true;}catch(e){return false;}}\n"
+                + "function prev(){try{var href=location.href;var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);if(qm){var n=parseInt(qm[2],10);if(n>1){location.href=href.replace(qm[0],qm[1]+(n-1)+qm[3]);return true;}}var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);if(fm){var n2=parseInt(fm[2],10);if(n2>1){location.href=fm[1]+(n2-1)+fm[3];return true;}}}catch(e){}return false;}\n"
+                + "window.__tvBrowser={next:next,visible:visible,fullscreen:fullscreen,togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev};\n"
                 + "})();";
     }
 
@@ -617,15 +625,28 @@ public class BrowserActivity extends Activity {
                 + "var SEL=" + JSONObject.quote(sel) + ";\n"
                 + "var AUTO_NEXT=" + (autoNext ? "true" : "false") + ";\n"
                 + "var lastNextAt=0;\n"
+                + "var MANUAL_PAUSE=false;\n"
+                + "var FS_TRIED=false;\n"
+                + "function markManual(){MANUAL_PAUSE=true;}\n"
+                + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
+                + "function clickByFullscreenHint(){try{var sel='[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[aria-label*=全屏],[title*=全屏]';var els=document.querySelectorAll(sel);for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length<=8){el.click();return true;}}}catch(e){}return false;}\n"
+                + "function fullscreen(){try{var v=findVideo();if(v){try{if(v.requestFullscreen){var p=v.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();return true;}}catch(e){}}var de=document.documentElement;if(de&&de.requestFullscreen){try{var p2=de.requestFullscreen();if(p2&&p2.catch)p2.catch(function(){});return true;}catch(e){}}if(de&&de.webkitRequestFullscreen){try{de.webkitRequestFullscreen();return true;}catch(e){}}}catch(e){}return false;}\n"
+                + "function togglePlay(){try{var v=findVideo();if(!v)return false;if(v.paused){MANUAL_PAUSE=false;v.play();}else{MANUAL_PAUSE=true;v.pause();}return true;}catch(e){return false;}}\n"
+                + "function play(){try{var v=findVideo();if(!v)return false;MANUAL_PAUSE=false;v.play();return true;}catch(e){return false;}}\n"
+                + "function pause(){try{var v=findVideo();if(!v)return false;MANUAL_PAUSE=true;v.pause();return true;}catch(e){return false;}}\n"
+                + "function seek(delta){try{var v=findVideo();if(!v)return false;var t=(isFinite(v.currentTime)?v.currentTime:0)+delta;if(t<0)t=0;if(isFinite(v.duration)&&v.duration>0&&t>v.duration)t=v.duration;v.currentTime=t;return true;}catch(e){return false;}}\n"
+                + "function prev(){try{var href=location.href;var qm=href.match(/([?&](?:ep|episode|e)=)(\\d+)([^0-9]|$)/);if(qm){var n=parseInt(qm[2],10);if(n>1){location.href=href.replace(qm[0],qm[1]+(n-1)+qm[3]);return true;}}var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);if(fm){var n2=parseInt(fm[2],10);if(n2>1){location.href=fm[1]+(n2-1)+fm[3];return true;}}}catch(e){}return false;}\n"
+                + "function tryFullscreenOnce(){if(FS_TRIED)return;var v=findVideo();if(!v)return;if(!(v.readyState>=2)&&!v.currentTime>0)return;FS_TRIED=true;setTimeout(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement)return;if(clickByFullscreenHint())return;fullscreen();}catch(e){}},800);}\n"
                 + "function playAll(){\n"
                 + "  try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){var v=vs[i];\n"
                 + "    if(v.__tvHooked)continue;v.__tvHooked=true;\n"
                 + "    try{v.play();}catch(e){}\n"
-                + "    v.addEventListener('canplay',function(){try{v.play();}catch(e){}},{once:false});\n"
+                + "    v.addEventListener('canplay',function(){try{if(!MANUAL_PAUSE)v.play();}catch(e){}},{once:false});\n"
+                + "    v.addEventListener('playing',function(){tryFullscreenOnce();},false);\n"
                 + "    v.addEventListener('ended',function(){onEnded();},false);\n"
                 + "    v.addEventListener('pause',function(){\n"
-                + "      if(v.ended)return;\n"
-                + "      setTimeout(function(){try{if(v.paused&&!v.ended)v.play();}catch(e){}},300);\n"
+                + "      if(v.ended||MANUAL_PAUSE)return;\n"
+                + "      setTimeout(function(){try{if(v.paused&&!v.ended&&!MANUAL_PAUSE)v.play();}catch(e){}},300);\n"
                 + "    },false);\n"
                 + "  }}catch(e){}\n"
                 + "}\n"
@@ -657,7 +678,7 @@ public class BrowserActivity extends Activity {
                 + "  var fm=href.match(/^(.*\\D)(\\d{1,4})(\\.html?)$/);\n"
                 + "  if(fm){var n2=parseInt(fm[2],10);if(n2>0){try{location.href=fm[1]+(n2+1)+fm[3];return;}catch(e){}}}\n"
                 + "}\n"
-                + "window.__tvBrowser={next:next,playAll:playAll};\n"
+                + "window.__tvBrowser={next:next,playAll:playAll,fullscreen:fullscreen,togglePlay:togglePlay,play:play,pause:pause,seek:seek,prev:prev};\n"
                 + "playAll();\n"
                 + "var iv=setInterval(function(){playAll();},1500);\n"
                 + "})();";
@@ -710,6 +731,10 @@ public class BrowserActivity extends Activity {
                         closeDrawer();
                         return true;
                 }
+            } else if (isPlaybackKey(keyCode)) {
+                // 播放控制键：交给页面 video（暂停/播放、快进/快退）
+                handlePlaybackKey(keyCode);
+                return true;
             } else if (keyCode == KeyEvent.KEYCODE_BACK) {
                 if (isFullscreenCustom) {
                     exitCustomFullscreen();
@@ -728,6 +753,49 @@ public class BrowserActivity extends Activity {
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private static boolean isPlaybackKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+                || keyCode == KeyEvent.KEYCODE_MEDIA_NEXT
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+    }
+
+    private void handlePlaybackKey(int keyCode) {
+        if (webView == null) return;
+        String js = null;
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                js = "window.__tvBrowser&&window.__tvBrowser.togglePlay&&window.__tvBrowser.togglePlay()";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                js = "window.__tvBrowser&&window.__tvBrowser.play&&window.__tvBrowser.play()";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                js = "window.__tvBrowser&&window.__tvBrowser.pause&&window.__tvBrowser.pause()";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                js = "window.__tvBrowser&&window.__tvBrowser.seek&&window.__tvBrowser.seek(10)";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                js = "window.__tvBrowser&&window.__tvBrowser.seek&&window.__tvBrowser.seek(-10)";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                js = "window.__tvBrowser&&window.__tvBrowser.next&&window.__tvBrowser.next()";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                js = "window.__tvBrowser&&window.__tvBrowser.prev&&window.__tvBrowser.prev()";
+                break;
+        }
+        if (js != null) {
+            try {
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) { }
+        }
     }
 
     private void moveDrawerSelection(int delta) {
