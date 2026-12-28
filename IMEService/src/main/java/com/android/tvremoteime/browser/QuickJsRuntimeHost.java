@@ -879,9 +879,8 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         JSONObject st = loadStorage(entry.pluginId);
         Object v = st.opt(key);
         if (v == null) return new JSONObject();
-        if (v instanceof JSONObject) return (JSONObject) v;
         JSONObject wrap = new JSONObject();
-        wrap.put("value", v);
+        wrap.put("value", v == JSONObject.NULL ? null : v);
         return wrap;
     }
 
