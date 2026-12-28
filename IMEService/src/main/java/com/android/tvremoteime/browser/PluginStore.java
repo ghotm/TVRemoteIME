@@ -879,6 +879,20 @@ public class PluginStore {
             throw new IOException("插件清单不是合法 JSON");
         }
         manifest = validateManifest(manifest, pluginId);
+        if (manifest.optJSONArray("files") == null) {
+            JSONArray ef = entry.optJSONArray("files");
+            if (ef != null && ef.length() > 0) {
+                JSONArray filesArr = new JSONArray();
+                for (int i = 0; i < ef.length(); i++) {
+                    JSONObject fo = ef.optJSONObject(i);
+                    String path = fo != null ? fo.optString("path", "") : ef.optString(i, "");
+                    if (path != null && !path.isEmpty()) filesArr.put(path);
+                }
+                if (filesArr.length() > 0) {
+                    try { manifest.put("files", filesArr); } catch (JSONException ignored) { }
+                }
+            }
+        }
         LinkedHashMap<String, byte[]> files = downloadPluginFiles(manifest, manifestUrl);
         return finishInstall(manifest, files, repoId, manifestUrl, switchSource);
     }
