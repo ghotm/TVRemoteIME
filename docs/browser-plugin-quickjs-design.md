@@ -18,7 +18,7 @@
 手机 Web 面板 ──HTTP──┐
                        ├─ BrowserRequestProcesser ─ PluginStore / CatalogManager / DebugLogStore
 电视遥控/页面按键 ─ BrowserActivity ─┐                         │
-                                     ├─ QuickJsRuntimeHost（单线程、单 JSRuntime）
+                                  ├─ QuickJsRuntimeHost（单线程、单 JSRuntime）
 电视端抽屉 / 频道切换 ───────────────┘       ├─ JSContext(player, 当前频道)
                                              ├─ JSContext(catalog, 按插件懒加载)
                                              └─ NativeHostBridge（ctx.* 宿主函数）
@@ -31,7 +31,7 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 - **JsContext**：一个 `JSContext` + 插件入口元数据（pluginId、entrypoint、script 文件名/sha256、version、apiVersion）+ 该上下文独立的 globals/定时器/待处理宿主调用。上下文之间不能访问彼此对象（QuickJS 独立 global）；共享 JSRuntime 的堆内存与中断控制（见 §9 残余风险）。
 - **NativeHostBridge**：向 JS 暴露的宿主函数集合（仅白名单）；按上下文绑定 pluginId/entry，**不依赖 JS 自报身份**；负责将调用转发到 Java 执行器/主线程，再回到 `quickjs-host` resolve Promise。
 - **Page Agent**：仅当 BrowserActivity 打开真实网页时注入 WebView 的固定可信 JS（不含插件代码）；提供 DOM/video 操作、video 事件、路由变化上报、默认播放/全屏/连播控制。插件只能通过 QuickJS ctx → 原生 → Page Agent 间接操作页面。
-- **CatalogManager**：按 `dynamicChannels[]` 解析 provider，调用对应插件的 catalog JSContext 方法，校验返回、维护 TTL/单飞/旧缓存/刷新接口，并通知 Web/TV 更新菜单。
+- **CatalogManager**：解析 `groups[]` 中带 `provider` 的动态分组，调用对应插件的 catalog JSContext 方法，校验返回、维护 TTL/单飞/旧缓存/刷新接口，并通知 Web/TV 更新菜单。
 - **PluginStore**：插件/仓库/安装/更新/存储/菜单合并（见 §5、§8）。
 - **DebugLogStore**：进程级调试事件环形存储与查询接口（见 §7）。
 - **BrowserRequestProcesser / BrowserActivity**：HTTP 接口与电视端 UI（分类/分组两级页签、频道抽屉、播放会话）。
@@ -93,6 +93,8 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 
 ### 5.1 `plugin.json`（QuickJS 版，破坏性变更，`apiVersion: 2`）
 
+**层级与 UI 一一对应：`categories[]` = 一级页签，`groups[]` = 二级页签，每个 group 的 `channels[]` = 该页签下的频道，或 `provider` = 动态刷新该页签的频道。** 不再分开 `channels`/`dynamicChannels` 两个顶层数组（避免“静态频道隐式归组、动态频道显式成组”的不对称；也避免开发者误解频道与分组的层级）。
+
 ```json
 {
   "id": "demo",
@@ -115,14 +117,24 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
     }
   },
   "categories": [{"tag": "live", "name": "直播"}],
-  "channels": [
-    {"name": "固定频道", "url": "https://www.example.com/live", "category": "live",
-     "options": {"loginUrl": "", "autoNextSelector": "", "site": ""}}
-  ],
-  "dynamicChannels": [
-    {"id": "live-mobile", "name": "移动直播", "category": "live",
-     "ttlSec": 300, "refreshOnOpen": true,
-     "provider": {"entry": "catalog", "method": "channels", "params": {"region": "cn"}}}
+  "groups": [
+    {
+      "id": "fixed",
+      "name": "固定频道",
+      "category": "live",
+      "channels": [
+        {"name": "固定频道", "url": "https://www.example.com/live",
+         "loginUrl": "", "autoNextSelector": "", "site": ""}
+      ]
+    },
+    {
+      "id": "live-mobile",
+      "name": "移动直播",
+      "category": "live",
+      "ttlSec": 300,
+      "refreshOnOpen": true,
+      "provider": {"method": "channels", "params": {"region": "cn"}}
+    }
   ]
 }
 ```
@@ -130,12 +142,15 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 - 校验：
   - `id` 同前 `^[a-z0-9][a-z0-9._-]{0,63}$`；`name` ≤80；`version` ≤32；`desc` ≤500；`apiVersion` 必须为 2（内核常量 `KERNEL_API_VERSION=2`、`KERNEL_VERSION=2`）；`minKernel` 0..1000（默认 0，超过当前内核版本视为不兼容）；`minUserdataVersion` 可空/≤32。
   - `entrypoints.player`：必填 `script`，**固定为插件根目录 `player.js`**（不接受路径分隔符/子目录；无旧插件兼容，固定文件名最简且避免 zip 路径问题）；`capabilities` 为白名单子集（`ok,play,pause,togglePlay,seek,next,prev,fullscreen,pickVideo,episodes,playEpisode,qualities,setQuality,onPageLoaded`）；`domains` ≤50。
-  - `entrypoints.catalog` 可选；`script` 必须固定为 `catalog.js`；`methods` 为非空字符串数组 ≤20，每项 `[a-zA-Z_][a-zA-Z0-9_]*` ≤64；`domains` ≤50。动态频道存在时 catalog 必填且 method 必须在 `methods` 中。
-  - `categories` ≤64（tag 非空≤64，name≤80）；`channels` ≤3000（name 1..120，url 必须 http/https；`options.loginUrl` http/https；`autoNextSelector` ≤256 且字符白名单；`site` ≤64）；同插件内频道 URL 归一化去重；`channels` 可为空当且仅当有 dynamicChannels；`dynamicChannels` ≤64（id `[a-z0-9][a-z0-9._-]{0,63}`；name≤80；category 必须在 categories 或未分类 default；ttlSec 0..86400 默认 300（0=始终过期）；refreshOnOpen bool 默认 true；provider.entry 只能是 `catalog`；params 为 JSON 对象且序列化 ≤8KB）。
-  - 顶层旧字段 `capabilities`/`domains`/`match`/`defaults` 不再接受（忽略或报错？**拒绝未知/旧字段？** 采用“未知字段忽略并记录警告；旧 iframe 字段不再生效”——为避免迁移困惑，设计说明旧字段不生效；manifest 校验只校验本版字段）。`match` 不再存在：频道来源由 pluginId 决定，任意网址打开功能已删除。
-- 没有 `entrypoints.player` 的纯目录插件可作为仅 catalog 插件（无 player 也可）；没有 `entrypoints.catalog` 的纯静态插件允许（无 dynamicChannels）。
+  - `entrypoints.catalog` 可选；`script` 必须固定为 `catalog.js`；`methods` 为非空字符串数组 ≤20，每项 `[a-zA-Z_][a-zA-Z0-9_]*` ≤64；`domains` ≤50。存在带 `provider` 的 group 时 catalog 必填且 provider.method 必须在 `methods` 中。
+  - `categories` 可选、≤64（tag 非空≤64，name≤80）；group.category 为空时归 `default`；未在 categories 声明的 category 自动以 tag 作为显示名（追加在声明顺序之后）。
+  - `groups` 必填、1..64 项；每项：`id` 必填且同插件内唯一（`^[a-z0-9][a-z0-9._-]{0,63}$`，用于二级页签/缓存/调试 key）、`name` 1..80（二级页签显示名）、`category` ≤64（默认 `default`）；**必须且只能二选一**：`channels`（静态分组）或 `provider`（动态分组）；同时存在/都缺失均校验失败。
+  - 静态分组 `channels`：≤3000 项（所有 group 合计 ≤3000）；每项 `{name 1..120, url http/https, loginUrl 可空 http/https, autoNextSelector 可空≤256 且字符白名单, site 可空≤64}`（**扁平字段**，与 catalog 返回的频道项结构一致，不再有 options 嵌套）；同组/同插件内 URL 归一化去重；空数组允许（空分组）。
+  - 动态分组：`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true；`provider` 必须为对象 `{method 必填（须在 catalog.methods 中）, params 可空 JSON 对象，序列化 ≤8KB}`；不允许同时写 `channels`（动态结果完全由 provider 提供；需要兜底可改静态分组+后续扩展，本期不做 fallback channels）。
+  - 顶层旧字段 `capabilities`/`domains`/`match`/`defaults`/`channels`/`dynamicChannels` 不再被识别（记录校验警告；旧 iframe 字段不生效，无兼容）。`match` 不再存在：频道来源由 pluginId 决定，任意网址打开功能已删除。
+- 没有 `entrypoints.player` 的纯目录插件可作为仅 catalog 插件（无 player 也可）；没有 `entrypoints.catalog` 的纯静态插件允许（必须无带 provider 的 group）。
 - 声明域：
-  - player 声明域 = 所有 `channels[].url` 与 `options.loginUrl` 的 eTLD+1 注册域 ∪ `entrypoints.player.domains`（合法主机名；忽略空/非法并记录警告？校验非法报错）。
+  - player 声明域 = 所有静态分组 `channels[].url`/`loginUrl` 的 eTLD+1 注册域 ∪ **当前打开频道 URL（静态或动态）及其 loginUrl 的注册域** ∪ `entrypoints.player.domains`（合法主机名）；动态频道打开时自动把该频道 host 纳入本会话声明域，保证 player 页面工具可用。
   - catalog 声明域 = `entrypoints.catalog.domains` 的注册域（**不自动加频道域**，需显式声明 API 域）。
   - 域匹配：host 等于域或为其子域；用于 Cookie 附加、navigate 目标、页面级工具域门控（当前页面 host 命中 player 声明域；域外 dom/video/episodes.set/qualities.set 返回 `out-of-scope`，env pageUrl/prevUrl 脱敏为 scheme://host/，但 onPageLoaded/脚本继续运行；回到声明域恢复；详见 §6.2）。
 
@@ -150,9 +165,17 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 
 ## 6. 插件 API 契约
 
-### 6.1 Player（全局 `globalThis.__tvPlayerPlugin`，入口 player.js）
+### 6.0 模块加载规则（ES Module，不需要 globalThis 注册）
 
-- 目标全局对象必须存在且为对象；能力函数签名 `fn(ctx, ...args)`（同步或返回 Promise）。`ctx` 仅对当前页面会话有效。
+- `player.js` 与 `catalog.js` 都是**单文件 ES Module**：QuickJS 把入口脚本作为 module 编译执行（`JS_EVAL_TYPE_MODULE`），宿主直接读取 module namespace 的**命名导出**（named exports）；插件不需要、也不使用 `globalThis.__tvPlayerPlugin` / `__tvCatalogPlugin` / `window` 之类的注册对象。
+- **约定**：能力/方法的导出名就是方法名。`player.js` 导出 `export function ok(ctx){...}` / `export async function play(ctx){...}`；`catalog.js` 导出 `export async function channels(ctx, params){...}`。`export default` 不被识别（可用但宿主不读）；命名导出不是函数按“声明未实现”处理。
+- 本期**不支持 `import` 语句**（包括相对路径与裸模块名；QuickJS 模块解析发现 import 直接报 `import-not-allowed`，不读取其它文件），避免安装/仓库清单需要追踪多文件与相对路径；需要拆分代码的插件可放 `assets/` 数据或在后续版本扩展相对导入。
+- 每个 JSContext 创建时执行一次入口模块顶层代码；顶层运行期错误/语法错误（带 `player.js/catalog.js:行:列`）使本次加载失败并触发回退/错误事件；模块级变量在 context 生命周期内保持（页面跳转不清空），页面级状态请在 `onPageLoaded` 重置。
+- 宿主通过 `JS_GetModuleNamespace` 枚举导出函数；声明/实现一致性自检就是 `capabilities`（或 `methods`）与导出键对比。
+
+### 6.1 Player（入口 `player.js`，命名导出）
+
+- 能力函数签名 `export [async] function <cap>(ctx, ...args)`（同步或返回 Promise）。`ctx` 仅对当前页面会话有效；没有全局 ctx。
 - 能力清单（`plugin.json.entrypoints.player.capabilities` 声明才被调用）：
   - `onPageLoaded(ctx)`：握手/每次整页导航完成后调用一次；超时 10s；返回忽略。
   - `ok(ctx)`、`play(ctx)`、`pause(ctx)`、`togglePlay(ctx)`、`seek(ctx, deltaSeconds)`、`next(ctx)`、`prev(ctx)`、`fullscreen(ctx)`、`playEpisode(ctx, episode)`、`setQuality(ctx, index)`：动作能力；返回 `undefined`/Promises resolve 视为成功；抛错/超时回退默认并记录。`setQuality` 超时 10s，其余 5s。
@@ -172,9 +195,9 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
   - `ctx.storage.get(key)/set(key,value)`：player 命名空间，key 非空≤128 无 CRLF，值任意可 JSON 序列化；配额合并 1MB/16MB；原子写。
   - `ctx.log(...args)`：拼成单条（string 原样；其他 JSON.stringify，失败 String），≤2000 字符；写入 DebugLogStore ring 200。
 
-### 6.2 Catalog（全局 `globalThis.__tvCatalogPlugin`，入口 catalog.js）
+### 6.2 Catalog（入口 `catalog.js`，命名导出）
 
-- 对象格式 `{apiVersion:2, [method](ctx, params) => Promise<{items:[...]}>}`；仅 `entrypoints.catalog.methods` 声明的方法可被 provider 调用；调用参数 `params` 为 manifest 的 `provider.params`（JSON 对象）。
+- 导出约定：`export async function <method>(ctx, params)`（如 `export async function channels(ctx, params)`），返回 Promise/`{items:[...]}` 或抛出异常；仅 `entrypoints.catalog.methods` 声明的方法可被 provider 调用；调用参数 `params` 为 manifest 的 `provider.params`（JSON 对象）。不再有全局 `__tvCatalogPlugin` 对象。
 - 无页面上下文：不提供 dom/video/navigate/episodes/qualities；`ctx.env = {mode:'catalog', plugin:{id,version}, entry:'catalog', group:{id,name,category}, method, params}`；没有 pageUrl/host/channel；**不能访问 Page Agent**。
 - Catalog ctx：
   - `ctx.http.request(url, opts)`：§6.3；Cookie 仅当目标 host 命中 catalog 声明域时附带 CookieManager 中该域 Cookie（无页面 Cookie 注入机制，仍用 WebView CookieManager 持久化）。
@@ -194,21 +217,20 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 
 - 能力调用由原生宿主对 `JSContext` 发起，参数通过宿主函数/直接 JS 调用（不允许字符串拼接注入）；结果按 `capabilities` 声明校验；未声明不调用；声明未实现/超时/异常/`not-declared`/`not-implemented` 记录调试事件并回退默认（默认失败也记录 `default-failed`）。
 - 页面域门控：`dom/video/episodes.set/qualities.set` 仅当 `location.host` 命中 player 声明域；域外返回 `out-of-scope` 而**不销毁** player context/脚本，`onPageLoaded` 照常触发，回到声明域恢复；`navigate` 目标必须在声明域；`ctx.http.request` Cookie 仅在声明域附带（域外请求仍可匿名发起，受 SSRF/限流）。
-- 声明/实现一致性自检：握手/加载后对比 `plugin.json` capabilities 与 `globalThis.__tvPlayerPlugin` 可枚举函数（catalog 同理 methods），记录 `declared-not-implemented` / `implemented-not-declared` 调试事件（MVP 调试要求）。
+- 声明/实现一致性自检：模块加载后对比 `plugin.json` capabilities 与 player 模块命名导出函数（catalog 同理 methods 与 catalog 模块导出），记录 `declared-not-implemented` / `implemented-not-declared` 调试事件（MVP 调试要求）。
 
-## 7. 动态频道（`dynamicChannels` + Catalog）
+## 7. 动态频道（`groups[].provider` + Catalog）
 
 ### 7.1 模型与菜单合并
 
-- 静态频道：`channels[]` 按 `category` 归组（未声明 category 归 `default`），显示在分类下二级分组（分组名 = 分类名（插件名））。
-- 动态频道：每个 `dynamicChannels[]` 是一个二级页签（分组），二级分组 tag = `<pluginId>:dyn:<dynamicId>`（静态分组沿用 `<pluginId>-<category>` 需避免 `:`/冲突；统一 menu 输出增加 `groupKey`，频道项带 `dynamic:true`、`groupId`）。不同插件的分类按 `categories[]` 聚合，分类 tag 全局唯一性由 pluginId 前缀保证（现有 `getMergedMenu()` 规则：分类聚合按 tag，显示名可加插件名以避免混淆；具体 tag 命名在实施计划固定）。
-- 静态分组对象：`{tag, name, category, pluginId, pluginName, vods:[{name,url,category,pluginId,loginUrl?,autoNextSelector?,site?}]}`；
-  动态分组对象：`{tag, name, category, pluginId, pluginName, dynamic:true, dynamicId, ttlSec, refreshOnOpen, fetchedAt, stale, error, vods:[缓存中的频道项]}`（无缓存时 `vods:[]`、`fetchedAt:0`、`stale:true`）。
+- 每个 `groups[]` 项就是一个二级页签（不再区分“静态频道顶层数组”与“动态频道顶层数组”）：`groupKey = pluginId + ":" + group.id`，稳定用于菜单/缓存/焦点/调试；一级分类页签来自所有插件的 `categories[]`（按 tag 聚合，显示名可加插件名前缀避免同名冲突；无 category 的分组归 `default`）。
+- 静态分组：`channels[]` 直接成为该页签的频道列表；动态分组：`provider` 调 catalog 方法后把结果写入缓存，缓存项成为该页签的频道列表。**两类的分组结构、菜单结构、打开频道流程完全一致**，区别只在数据来源（清单 vs 缓存刷新）。
+- 菜单对象统一为：`{tag: groupKey, groupKey, name: group.name, category, pluginId, pluginName, groupId: group.id, dynamic:boolean, ttlSec?, refreshOnOpen?, fetchedAt?, stale?, error?, vods:[{name,url,loginUrl?,autoNextSelector?,site?}]}`；静态分组 `dynamic:false`、`fetchedAt` 可空；动态分组无缓存时 `vods:[]`、`fetchedAt:0`、`stale:true`。
   `GET /browser/menu` 返回 `{code:0, categories:[{tag,name}], data:[分组...], updatedAt}`；动态分组刷新后由 CatalogManager 更新缓存并在下一次菜单读取/推送中体现（Web 刷新接口直接返回新 items；TV 直接调用本进程 CatalogManager 回调）。
 
 ### 7.2 缓存、刷新与调用
 
-- 缓存文件 `filesDir/browser/cache/<pluginId>/<groupId>.json`（原子写）：`{version, pluginId, groupId, method, fetchedAt, ttlSec, items:[...]}`；缓存按插件版本/groupId 隔离；插件更新/卸载/禁用/清除数据时删除对应缓存。
+- 缓存文件 `filesDir/browser/cache/<pluginId>/<groupId>.json`（groupId 即 `group.id`）（原子写）：`{version, pluginId, groupId, method, fetchedAt, ttlSec, items:[...]}`；缓存按插件版本/groupId 隔离；插件更新/卸载/禁用/清除数据时删除对应缓存。
 - 读取：`GET /browser/menu` 输出上述分组结构（动态分组的 `vods` 为缓存项，`stale=true` 表示无缓存或已过期）；Web/TV 打开分组时判断：无缓存/过期（now-fetchedAt>ttlSec*1000）/`refreshOnOpen=true` → 触发刷新（Web 调接口，TV 直接调用 CatalogManager）。
 - 刷新：
   - `CatalogManager.refresh(pluginId, groupId, {force?, reason})`；单飞：同 pluginId+groupId 并发调用复用同一进行中 Future；不同分组/插件并发 ≤2（全局 catalog 执行并发上限，避免低内存电视压力）；每次调用有代际 token，过期返回（晚到结果不覆盖新请求/已切走分组）。
@@ -256,7 +278,7 @@ BrowserActivity 的 WebView（真实视频页面，只注入可信 PageAgent：D
 ## 11. 待确认（文档中的设计决定，需你拍板后实施）
 
 1. **共享 VM 的具体隔离**：一个 JSRuntime + 每插件入口独立 JSContext（本文方案，既满足“共用同一个 VM”又隔离全局）；是否接受？若不接受（所有插件同一 global），安全隔离会显著下降，不建议。
-2. **全局对象/SDK 命名**：player `globalThis.__tvPlayerPlugin`、catalog `globalThis.__tvCatalogPlugin`；`apiVersion` 升为 2、旧插件全部不兼容重写（符合你“不兼容、全部替换”）。是否确认（也可保留 `__tvBrowserPlugin` 名字；本文选新名避免混淆）。
+2. **模块导出约定 + `groups` 统一模型**：入口为单文件 ES Module，能力/方法用命名导出（不再有 globalThis 插件对象、不再有 `import`）；`plugin.json` 用 `categories[] + groups[]`（每 group 静态 `channels` 或动态 `provider` 二选一），取消顶层 `channels`/`dynamicChannels` 两个数组；`apiVersion` 升为 2、旧插件全部不兼容重写。是否确认？
 3. **QuickJS 依赖与 CI**：接受 Phase 0 可能需要在 CI 加 NDK/CMake 自编译 QuickJS；若只接受预编译 AAR 而当时库不满足 Android 5+/ABI 则需重新选型。
 4. **动态频道刷新参数默认值**：ttlSec 默认 300、refreshOnOpen 默认 true、catalog 方法超时 15s、结果 ≤500 条、并发 ≤2；如你要更短/更长可调整。
 5. **调试页范围**：MVP 做进程内调试日志+源码接口+Web 调试页；catalog/player 全部覆盖；无需电视端 HUD（Phase 2）。
