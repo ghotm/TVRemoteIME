@@ -1,3 +1,5 @@
+> **历史文档（已废弃）**：整体设计已由 `docs/browser-plugin-quickjs-design.md`（QuickJS 全新设计）取代；保留本文仅作决策过程/调试细节参考，不再作为实施依据。
+
 > ⚠️ 运行时部分已被 `docs/browser-plugin-quickjs-design.md`（全面 QuickJS 版）取代；本文件保留作为设计决策与安全审查历史记录。
 
 # 网页视频「插件体系」整体设计（已定稿）

@@ -1,3 +1,5 @@
+> **历史文档（已废弃）**：整体设计已由 `docs/browser-plugin-quickjs-design.md`（QuickJS 全新设计）取代；保留本文仅作决策过程/调试细节参考，不再作为实施依据。
+
 > ⚠️ 运行时已改为 QuickJS；源码行号映射不再需要 srcdoc 换算，调试要求整合进 `docs/browser-plugin-quickjs-design.md` §8，本文件保留完整调试验收细则。
 
 # 插件调试与问题定位规划（修订版，评审 REVISE 后）
