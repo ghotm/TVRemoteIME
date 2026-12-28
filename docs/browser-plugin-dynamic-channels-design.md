@@ -138,3 +138,37 @@ window.__tvCatalogPlugin = {
 4. `dynamicChannels[].provider.method` 与 `catalog.methods` 的返回结构 `{items:[...]}` 是否按此定？（还是直接返回数组 `[...]`）
 5. catalog 的 storage 是否独立命名空间（推荐，避免覆盖 player 用户数据）？
 6. 是否保留旧插件 top-level `capabilities` 兼容（推荐保留）？
+
+---
+
+## 修订：全插件 QuickJS 运行时（用户 @3392@ 建议）
+
+结论：**可行，且比“隐藏 WebView + iframe”更干净**，能同时解决「未打开页面时执行动态频道插件」与「插件运行环境过重/隔离弱/调试行号难映射」三个问题。作为替代方案待拍板。
+
+### 架构
+- 插件 JS（`player` 与 `catalog` 两个入口）全部在 **QuickJS VM**（原生宿主线程）执行，不再把插件源码注入 WebView/iframe。
+- **Player 入口**（`main.js`）：绑定当前页面会话，能用的 ctx 工具不变（request/dom/video/navigate/episodes/qualities/storage/log）。VM 在打开频道时创建，切台/退出按生命周期销毁或复用。
+- **Catalog 入口**（`catalog.js`）：可在任意时刻创建/调用（后台 VM），只暴露 `ctx.http.request` / `ctx.storage` / `ctx.log` / 定时器，供动态频道 `dynamicChannels[].provider` 使用；无 pageUrl/DOM/video。
+- **页面桥（Page Agent，主页面 WebView 内极简 JS）**：只做 DOM/视频的受控操作与事件转发（注入 `window` 的窄接口），不加载插件代码。`ctx.dom.*`、`ctx.video()`、`ctx.navigate` 等由 QuickJS 调用宿主函数 → 主线程 → Page Agent → 返回结果（Promise 异步）。页面事件（play/pause/ended/路由变化）由 Page Agent 发回宿主 → 投递到 QuickJS 对应 VM 回调（`ctx.video().on` 等）。
+- 两个入口可共用同一套 QuickJS 桥梁与调试设施；VM 隔离可用独立 runtime/context（建议 player/catalog 各自独立实例，能力隔离、生命周期独立）。
+- 插件源码直接是普通 JS 文件，行号/列号天然对应 `main.js` / `catalog.js`；QuickJS 异常栈直接可用于调试定位。
+
+### 为什么可行（与现架构对比）
+- DOM/视频操作本来就必须经桥（现在 iframe 也是 postMessage→主页面 KERNEL_RUNTIME_JS），搬到 QuickJS 只是把桥的发起端从 iframe 移到原生宿主，**能力边界不变**。
+- 页面事件转发同理：Page Agent 监听 → 原生 → QuickJS callback。
+- 未打开 WebView 时 Catalog VM 仍在后台存活，动态频道可随时刷新。
+- 隔离更强：QuickJS 不在 WebView 内，没有 `window.parent`/`addJavascriptInterface` 暴露面；可设内存上限与中断超时（真超时，而非等 Promise 超时）。
+- 调试更容易：sourceURL 无需 srcdoc 偏移换算；原生可直接捕获未处理拒绝、异常与宿主层错误。
+
+### 代价与风险
+- 新增 QuickJS 原生依赖（AAR 或 NDK 编译 `.so`）；需覆盖电视 `armeabi-v7a` 与模拟器（BlueStacks 可能 x86_64/翻译）ABI；当前 CI 无 NDK，需 Phase 0 spike 验证（优先找预编译 AAR，否则加 NDK 构建；APK 体积约 +1~2MB）。
+- QuickJS 非浏览器：无 window/document/fetch/URL/atob/btoa/setTimeout 等，需 Bootstrap 提供精简 polyfill（Promise 自带；定时器由宿主实现）并把现有插件契约改成 `ctx.*` 风格。
+- 跨线程/事件循环：QuickJS 单线程，宿主 bridge 需队列+主线程投递+清理；超时用 interrupt 中断同步死循环，异步操作仍按 Promise 超时。
+- 现有插件/演示需迁移（当前 demo 仍用少量浏览器 API 的话需替换为 ctx 等价物）；开发文档需重写为 QuickJS 环境（Chrome 83 基线章节可移除，改为 QuickJS ES 版本/可用全局）。
+- 性能：DOM 往返与现 postMessage 相当；VM 启动需实测，可按插件复用/预编译字节码优化。
+
+### 需拍板
+1. 是否全面切换为 QuickJS（player + catalog 都进 QuickJS），替代 iframe/隐藏 WebView。
+2. 是否接受新增 QuickJS 原生依赖（及 CI 增加 NDK/预编译 AAR）。
+3. player/catalog 是同进程两个 VM/context，还是一个 VM 两个入口（建议两个独立 VM/context）。
+4. 旧 iframe 插件是否兼容迁移（可只支持新 QuickJS 契约，Demo 重写）。
