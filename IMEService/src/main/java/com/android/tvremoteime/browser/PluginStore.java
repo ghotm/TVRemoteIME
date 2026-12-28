@@ -538,9 +538,9 @@ public class PluginStore {
         String version = m.optString("version", "").trim();
         if (version.isEmpty() || version.length() > 32) throw new IOException("插件版本无效");
         int apiVersion = m.optInt("apiVersion", KERNEL_API_VERSION);
-        if (apiVersion != KERNEL_API_VERSION) throw new IOException("apiVersion 不兼容（需要 " + KERNEL_API_VERSION + "）");
+        if (apiVersion < 1 || apiVersion > 1000) throw new IOException("apiVersion 无效");
         int minKernel = m.optInt("minKernel", 0);
-        if (minKernel < 0 || minKernel > 1000 || minKernel > KERNEL_VERSION) throw new IOException("minKernel 无效或过高");
+        if (minKernel < 0 || minKernel > 1000) throw new IOException("minKernel 无效");
         String minUserdataVersion = m.optString("minUserdataVersion", "");
         if (minUserdataVersion.length() > 32) throw new IOException("minUserdataVersion 过长");
 
@@ -1134,14 +1134,13 @@ public class PluginStore {
                 String id = p.optString("id", "");
                 try {
                     JSONObject m = getManifest(id);
-                    if (!isApiCompatible(m.optInt("apiVersion", KERNEL_API_VERSION))) continue;
-                    if (m.optInt("minKernel", 0) > KERNEL_VERSION) continue;
                     JSONObject row = new JSONObject();
                     row.put("id", id);
                     row.put("name", m.optString("name", id));
                     row.put("version", m.optString("version", p.optString("version", "")));
                     row.put("apiVersion", m.optInt("apiVersion", KERNEL_API_VERSION));
                     row.put("minKernel", m.optInt("minKernel", 0));
+                    row.put("kernelCompatible", isApiCompatible(m.optInt("apiVersion", KERNEL_API_VERSION)) && m.optInt("minKernel", 0) <= KERNEL_VERSION);
                     row.put("domains", m.optJSONArray("domains") != null ? m.optJSONArray("domains") : new JSONArray());
                     row.put("capabilities", m.optJSONArray("capabilities") != null ? m.optJSONArray("capabilities") : new JSONArray());
                     row.put("methods", m.optJSONArray("methods") != null ? m.optJSONArray("methods") : new JSONArray());

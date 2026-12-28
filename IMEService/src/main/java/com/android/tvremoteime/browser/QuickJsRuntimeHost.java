@@ -340,6 +340,8 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
 
     private static boolean hasCapability(JSONObject m, String cap) {
         if (m == null) return false;
+        if (!PluginStore.isApiCompatible(m.optInt("apiVersion", PluginStore.KERNEL_API_VERSION))
+                || m.optInt("minKernel", 0) > PluginStore.KERNEL_VERSION) return false;
         JSONArray a = m.optJSONArray("capabilities");
         if (a == null) return false;
         for (int i = 0; i < a.length(); i++) if (cap.equals(a.optString(i))) return true;

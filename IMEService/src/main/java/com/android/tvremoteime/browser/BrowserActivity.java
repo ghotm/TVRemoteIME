@@ -1023,6 +1023,7 @@ public class BrowserActivity extends Activity {
     private void openDrawer() {
         refreshRuntime();
         loadChannels();
+        refreshDynamicGroupsIfNeeded();
         selectDrawerTabsForChannel(currentUrl);
         buildDrawer();
         maybePullDrawerData();
@@ -1030,6 +1031,39 @@ public class BrowserActivity extends Activity {
         drawerOpen = true;
         drawerScroll.setVisibility(View.VISIBLE);
         drawerScroll.bringToFront();
+    }
+
+    private void refreshDynamicGroupsIfNeeded() {
+        try {
+            ensurePluginStore();
+            JSONObject menu = pluginStore.getMergedMenu();
+            JSONArray data = menu.optJSONArray("data");
+            if (data == null) return;
+            CatalogManager cm = CatalogManager.getInstance();
+            cm.init(this);
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < data.length(); i++) {
+                final JSONObject g = data.optJSONObject(i);
+                if (g == null || !g.optBoolean("dynamic", false)) continue;
+                if (!CatalogManager.shouldRefresh(g, now, false, g.optBoolean("stale", false))) continue;
+                final String pid = g.optString("pluginId", "");
+                final String gid = g.optString("groupId", "");
+                if (pid.isEmpty() || gid.isEmpty()) continue;
+                cm.refresh(this, pid, gid, false, new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                refreshRuntime();
+                                loadChannels();
+                                selectDrawerTabsForChannel(currentUrl);
+                                buildDrawer();
+                                if (drawerOpen) updateDrawerHighlight();
+                            }
+                        });
+                    }
+                });
+            }
+        } catch (Exception ignored) { }
     }
 
     private void closeDrawer() {
