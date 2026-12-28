@@ -490,6 +490,7 @@ static int interrupt_handler(JSContext *ctx, void *opaque) {
 
 JNIEXPORT void JNICALL Java_com_android_tvremoteime_quickjs_QuickJsNative_nativeSetHost(
         JNIEnv *env, jclass cls, jobject host) {
+    if (g_vm == NULL) (*env)->GetJavaVM(env, &g_vm);
     if (g_host) { (*env)->DeleteGlobalRef(env, g_host); g_host = NULL; }
     if (!host) return;
     g_host = (*env)->NewGlobalRef(env, host);
