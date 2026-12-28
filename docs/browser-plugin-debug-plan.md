@@ -1,3 +1,5 @@
+> ⚠️ 运行时已改为 QuickJS；源码行号映射不再需要 srcdoc 换算，调试要求整合进 `docs/browser-plugin-quickjs-design.md` §8，本文件保留完整调试验收细则。
+
 # 插件调试与问题定位规划（修订版，评审 REVISE 后）
 
 目标：插件出问题时，用户/开发者从 Web「调试」页定位到**具体插件代码位置（main.js:行:列）与根因**。

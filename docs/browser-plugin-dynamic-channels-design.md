@@ -1,3 +1,5 @@
+> ⚠️ 本文件中的 iframe/隐藏 WebView 双运行时方案已被 `docs/browser-plugin-quickjs-design.md`（全面 QuickJS 版）取代；本文件保留讨论历史。
+
 # 插件动态频道（Dynamic Channels）设计草案（待拍板，不实施）
 
 > 状态：设计讨论稿；未改业务代码。方案 A（声明式 HTTP 动态源）已否决，不再考虑。
