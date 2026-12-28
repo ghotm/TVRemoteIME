@@ -23,6 +23,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -139,6 +140,13 @@ public class BrowserActivity extends Activity {
     private final List<View> drawerViews = new ArrayList<>();
     private final List<DrawerRow> drawerRows = new ArrayList<>();
     private final Map<String, String> categoryNames = new HashMap<>();
+    /** 抽屉页签：一级分类 / 当前分类下的二级分组。 */
+    private final List<String> drawerCategoryTags = new ArrayList<>();
+    private final List<String> drawerCategoryLabels = new ArrayList<>();
+    private final List<String> drawerGroups = new ArrayList<>();
+    private int drawerCategoryIndex = 0;
+    private int drawerGroupIndex = 0;
+    private boolean drawerResetGroupOnBuild = false;
 
     private String currentUrl = "";
     private String currentName = "";
@@ -209,6 +217,8 @@ public class BrowserActivity extends Activity {
         static final int TYPE_QUALITY = 1;
         static final int TYPE_EPISODE = 2;
         static final int TYPE_CHANNEL = 3;
+        static final int TYPE_CAT_TAB = 4;
+        static final int TYPE_GROUP_TAB = 5;
         final int type;
         final String title;
         final String name;
@@ -236,6 +246,12 @@ public class BrowserActivity extends Activity {
         }
         static DrawerRow channel(int index, String name, String url, String pluginId) {
             return new DrawerRow(TYPE_CHANNEL, "", name, index, url, pluginId, null);
+        }
+        static DrawerRow catTab(int index, String name) {
+            return new DrawerRow(TYPE_CAT_TAB, "", name, index, "", "", null);
+        }
+        static DrawerRow groupTab(int index, String name) {
+            return new DrawerRow(TYPE_GROUP_TAB, "", name, index, "", "", null);
         }
     }
 
@@ -679,24 +695,147 @@ public class BrowserActivity extends Activity {
             }
         }
         addHeaderRow(DrawerRow.header("频道"), "频道", REQ_DRAWER_ACCENT, 17, 16, true);
-        String lastCategory = null;
-        String lastGroup = null;
+        rebuildDrawerTabs();
+        if (!drawerCategoryLabels.isEmpty()) {
+            addTabRow(DrawerRow.catTab(drawerCategoryIndex, drawerCategoryLabels.get(drawerCategoryIndex)),
+                    drawerCategoryLabels, drawerCategoryIndex);
+        }
+        if (!drawerGroups.isEmpty()) {
+            addTabRow(DrawerRow.groupTab(drawerGroupIndex, drawerGroups.get(drawerGroupIndex)),
+                    drawerGroups, drawerGroupIndex);
+        }
+        String selCat = drawerCategoryTags.isEmpty() ? "" : drawerCategoryTags.get(drawerCategoryIndex);
+        String selGroup = drawerGroups.isEmpty() ? "" : drawerGroups.get(drawerGroupIndex);
         for (int i = 0; i < drawerItems.size(); i++) {
             ChannelItem it = drawerItems.get(i);
             String cat = it.category == null ? "" : it.category;
-            if (!cat.equals(lastCategory)) {
-                lastCategory = cat;
-                if (!cat.isEmpty()) {
-                    addHeaderRow(DrawerRow.header("分类:" + cat), categoryNameOf(cat), REQ_DRAWER_SUB, 16, 12, false);
-                }
-            }
-            if (!TextUtils.isEmpty(it.groupName) && !it.groupName.equals(lastGroup)) {
-                lastGroup = it.groupName;
-                addHeaderRow(DrawerRow.header("分组:" + lastGroup), it.groupName, REQ_DRAWER_SUB, 16, 8, false);
-            }
+            String grp = drawerGroupName(it);
+            if (!cat.equals(selCat)) continue;
+            if (!drawerGroups.isEmpty() && !grp.equals(selGroup)) continue;
             addItemRow(DrawerRow.channel(i, it.name, it.url, it.pluginId));
         }
         updateDrawerHighlight();
+    }
+
+    private String drawerGroupName(ChannelItem it) {
+        if (it == null) return "";
+        if (!TextUtils.isEmpty(it.groupName)) return it.groupName;
+        return categoryNameOf(it.category == null ? "" : it.category);
+    }
+
+    /** 重新计算一级分类、当前分类下二级分组列表，并钳制选中索引。 */
+    private void rebuildDrawerTabs() {
+        String oldCat = (drawerCategoryIndex >= 0 && drawerCategoryIndex < drawerCategoryTags.size())
+                ? drawerCategoryTags.get(drawerCategoryIndex) : null;
+        String oldGroup = (drawerGroupIndex >= 0 && drawerGroupIndex < drawerGroups.size())
+                ? drawerGroups.get(drawerGroupIndex) : null;
+        if (drawerResetGroupOnBuild) {
+            oldGroup = null;
+            drawerResetGroupOnBuild = false;
+        }
+        drawerCategoryTags.clear();
+        drawerCategoryLabels.clear();
+        for (int i = 0; i < drawerItems.size(); i++) {
+            ChannelItem it = drawerItems.get(i);
+            String cat = it.category == null ? "" : it.category;
+            if (!drawerCategoryTags.contains(cat)) {
+                drawerCategoryTags.add(cat);
+                drawerCategoryLabels.add(categoryNameOf(cat));
+            }
+        }
+        if (drawerCategoryTags.isEmpty()) {
+            drawerCategoryTags.add("");
+            drawerCategoryLabels.add("全部");
+        }
+        drawerCategoryIndex = 0;
+        if (oldCat != null) {
+            int idx = drawerCategoryTags.indexOf(oldCat);
+            if (idx >= 0) drawerCategoryIndex = idx;
+        }
+        String selCat = drawerCategoryTags.get(drawerCategoryIndex);
+        drawerGroups.clear();
+        for (int i = 0; i < drawerItems.size(); i++) {
+            ChannelItem it = drawerItems.get(i);
+            String cat = it.category == null ? "" : it.category;
+            if (!cat.equals(selCat)) continue;
+            String g = drawerGroupName(it);
+            if (!drawerGroups.contains(g)) drawerGroups.add(g);
+        }
+        drawerGroupIndex = 0;
+        if (oldGroup != null) {
+            int gi = drawerGroups.indexOf(oldGroup);
+            if (gi >= 0) drawerGroupIndex = gi;
+        }
+        if (drawerGroupIndex >= drawerGroups.size()) drawerGroupIndex = 0;
+        if (drawerCategoryIndex >= drawerCatalogSize()) drawerCategoryIndex = 0;
+    }
+
+    private int drawerCatalogSize() {
+        return drawerCategoryTags.size();
+    }
+
+    /** 根据当前播放频道定位其分类/分组，用于打开抽屉时高亮所在分类页签。 */
+    private void selectDrawerTabsForChannel(String url) {
+        if (TextUtils.isEmpty(url) || drawerItems.isEmpty()) return;
+        int found = -1;
+        for (int i = 0; i < drawerItems.size(); i++) {
+            ChannelItem it = drawerItems.get(i);
+            if (matchesChannel(url, it.url)) { found = i; break; }
+        }
+        if (found < 0) return;
+        ChannelItem it = drawerItems.get(found);
+        String cat = it.category == null ? "" : it.category;
+        int ci = drawerCategoryTags.indexOf(cat);
+        if (ci >= 0) drawerCategoryIndex = ci;
+        // 重新计算该分类下的分组
+        drawerGroups.clear();
+        for (int i = 0; i < drawerItems.size(); i++) {
+            ChannelItem x = drawerItems.get(i);
+            String xc = x.category == null ? "" : x.category;
+            if (!xc.equals(cat)) continue;
+            String g = drawerGroupName(x);
+            if (!drawerGroups.contains(g)) drawerGroups.add(g);
+        }
+        int gi = drawerGroups.indexOf(drawerGroupName(it));
+        drawerGroupIndex = gi >= 0 ? gi : 0;
+    }
+
+    /** 抽屉页签行：横向排列的分类/分组页签，作为可聚焦行参与上下导航。 */
+    private void addTabRow(final DrawerRow data, List<String> labels, int selectedIdx) {
+        final int rowIndex = drawerRows.size();
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setFocusable(false);
+        hsv.setClickable(false);
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.HORIZONTAL);
+        ll.setPadding(dp(12), dp(6), dp(12), dp(6));
+        hsv.addView(ll, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < labels.size(); i++) {
+            final boolean sel = i == selectedIdx;
+            TextView t = new TextView(this);
+            t.setText(labels.get(i));
+            t.setTextSize(16);
+            t.setSingleLine(true);
+            t.setPadding(dp(16), dp(8), dp(16), dp(8));
+            t.setTextColor(sel ? Color.WHITE : REQ_DRAWER_SUB);
+            t.setTypeface(null, sel ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            t.setBackgroundColor(sel ? REQ_DRAWER_HIGHLIGHT : Color.TRANSPARENT);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            ll.addView(t, lp);
+        }
+        hsv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                drawerSelected = rowIndex;
+                updateDrawerHighlight();
+            }
+        });
+        drawer.addView(hsv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        drawerRows.add(data);
+        drawerViews.add(hsv);
     }
 
     private List<Integer> focusableRowIndices() {
@@ -766,6 +905,7 @@ public class BrowserActivity extends Activity {
     private void openDrawer() {
         refreshRuntime();
         loadChannels();
+        selectDrawerTabsForChannel(currentUrl);
         buildDrawer();
         maybePullDrawerData();
         selectCurrentChannelRow();
@@ -826,6 +966,44 @@ public class BrowserActivity extends Activity {
         }
         if (drawerSelected < 0) drawerSelected = f.get(0).intValue();
         updateDrawerHighlight();
+    }
+
+    /** 左右键切换分类/分组页签：一级页签行与频道行上切换分类，二级页签行上切换分组。 */
+    private void switchDrawerTab(int delta) {
+        if (drawerRows.isEmpty()) return;
+        DrawerRow cur = (drawerSelected >= 0 && drawerSelected < drawerRows.size())
+                ? drawerRows.get(drawerSelected) : null;
+        int curType = cur != null ? cur.type : -1;
+        if (curType == DrawerRow.TYPE_GROUP_TAB) {
+            if (drawerGroups.isEmpty()) return;
+            drawerGroupIndex = (drawerGroupIndex + delta + drawerGroups.size()) % drawerGroups.size();
+            buildDrawer();
+            focusDrawerRowByType(DrawerRow.TYPE_GROUP_TAB);
+            return;
+        }
+        if (curType == DrawerRow.TYPE_CAT_TAB || curType == DrawerRow.TYPE_CHANNEL) {
+            if (drawerCategoryTags.isEmpty()) return;
+            drawerCategoryIndex = (drawerCategoryIndex + delta + drawerCategoryTags.size()) % drawerCategoryTags.size();
+            drawerGroupIndex = 0;
+            drawerResetGroupOnBuild = true;
+            buildDrawer();
+            if (curType == DrawerRow.TYPE_CAT_TAB) {
+                focusDrawerRowByType(DrawerRow.TYPE_CAT_TAB);
+            } else {
+                selectCurrentChannelRow();
+            }
+        }
+    }
+
+    private void focusDrawerRowByType(int type) {
+        for (int i = 0; i < drawerRows.size(); i++) {
+            if (drawerRows.get(i).type == type) {
+                drawerSelected = i;
+                updateDrawerHighlight();
+                return;
+            }
+        }
+        selectCurrentChannelRow();
     }
 
     private void rebuildDrawerPreserveSelection() {
@@ -2593,6 +2771,12 @@ setInterval(function(){playAll();},1500);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_DOWN:
                         moveDrawerSelection(1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                        switchDrawerTab(-1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        switchDrawerTab(1);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_CENTER:
                     case KeyEvent.KEYCODE_ENTER:
