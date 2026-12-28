@@ -80,7 +80,7 @@ export async function channels(ctx, params) {
 | `apiVersion` | 是 | 当前必须为 `2` |
 | `minKernel` | 否 | 0..1000，当前内核 `KERNEL_VERSION=2` |
 | `minUserdataVersion` | 否 | ≤32；大于旧版本且已有用户数据时提示清除数据 |
-| `script` | 否 | 入口脚本，默认 `plugin.js`，必须是包内相对 `.js/.mjs` 路径 |
+| `script` | 否 | 入口脚本，默认 `plugin.js`，必须是包内相对 `.js/.mjs` 路径；纯静态插件（无 capabilities/methods）可省略 |
 | `capabilities` | 否 | 能力名数组；声明后必须导出同名函数 |
 | `methods` | 否 | 动态目录方法名数组；声明后必须导出同名函数 |
 | `domains` | 否 | 额外声明域（≤50），用于 Cookie/navigate/页面工具门控 |
@@ -132,12 +132,12 @@ export async function <method>(ctx, params) { return { items: [...] }; }
 - 本地 import 只允许 `./`、`../`，规范化后必须在插件根目录内；只允许 `.js/.mjs`。
 - 远程 import 必须先在 `remoteModules` 声明 `https://...` URL；未声明会 `import-not-declared`。
 - 远程模块内部相对 import 解析为远程 URL，且同样必须在 `remoteModules` 声明；远程模块不能 import 本地 `plugin://`。
-- 远程模块在 context 创建前由宿主异步预取（单模块 ≤2MB、总量 ≤10MB、仅 https、公网 SSRF 校验、每跳重定向校验）；`sha256` 声明后必须匹配，失败不覆盖旧缓存。
+- 远程模块在 context 创建前由宿主在独立线程异步预取（当前串行，单模块 ≤2MB、总量 ≤10MB、单模块超时 15s、总超时 60s、仅 https、公网 SSRF 与重定向最终 URL 校验）；`sha256` 声明后必须匹配，失败不覆盖旧缓存。
 - 模块限额：本地 ≤100 个、单模块 ≤2MB、本地总量 ≤10MB；单 context 合计 ≤150。
 
 ## 3. 统一 ctx
 
-每个插件一个 JSContext；所有能力与目录方法共用同一个 `ctx`（同一工具集）。`ctx.env` 每次调用是独立 facade：
+每个插件一个 JSContext；所有能力与目录方法共享同一工具集与插件存储。每次调用使用带独立 `ctx.env` 快照的 ctx facade（工具集合一致；页面字段由 getter 实时读取）：
 
 ```js
 ctx.env = {
@@ -200,7 +200,7 @@ await res.text(); const data = await res.json();
 | `ctx.navigate(url)` | 仅 http/https 且目标在声明域；整页导航并进入历史 |
 | `ctx.episodes.set(list)` | ≤200 项 `{name 1..64, url 0..2048}`；url 非空必须 http/https；返回 true |
 | `ctx.qualities.set(list, currentIndex)` | ≤50 项 `{name 1..64}`；返回 true |
-| `ctx.storage.get(key)` / `set(key, value)` | 插件统一 `userdata/<id>/storage.json`；key ≤128；单插件 ≤1MB、总 ≤16MB；并发 set last-writer-wins |
+| `ctx.storage.get(key)` / `set(key, value)` | 插件统一 `userdata/<id>/storage.json`；key ≤128；单插件 ≤1MB、总 ≤16MB；缺失 key 返回 `null`；并发 set last-writer-wins |
 | `ctx.log(...args)` | 写调试日志（≤2000 字符）；不抛出 |
 | `setTimeout/clearTimeout/setInterval/clearInterval` | 宿主定时器；每 context ≤32 个，最小 10ms |
 | `console.log/warn/error` | 转调试日志 |
@@ -234,14 +234,14 @@ await res.text(); const data = await res.json();
 
 - Web「网页视频 → 插件管理 → 调试」显示调试日志；`GET /browser/debug?since=&pluginId=&mode=&limit=` 增量查询。
 - `GET /browser/debug/source?pluginId=&file=<包内相对路径>&sha256=` 读取包内 `.js/.mjs` 源码；`module=<url>` 读取已声明且已缓存的远程模块源码。
-- 常见错误码：`invalid-selector`、`invalid-handle`、`stale-handle`、`not-found`、`click-failed`、`invalid-attr`、`too-many-waits`、`out-of-scope`、`page-not-ready`、`navigation-interrupted`、`invalid-url`、`rate-limited`、`invalid-key`、`storage-limit`、`storage-total-limit`、`invalid-list`、`too-many-episodes`、`too-many-qualities`、`invalid-item`、`invalid-name`、`invalid-json`、`plugin-error`、`not-declared`、`not-implemented`、`declared-not-implemented`、`implemented-not-declared`、`plugin-not-loaded`、`capability-timeout`、`execution-timeout`、`runtime-restarted`、`method-not-found`、`invalid-result`、`import-not-found`、`import-path-invalid`、`import-not-declared`、`import-network-failed`、`import-timeout`、`import-integrity-failed`、`import-redirect-invalid`、`too-many-modules`、`module-too-large`、`modules-too-large`、`module-parse-error`、`module-load-error`、`dynamic-import-failed`、`export-name-conflict`、`plugin-load-error`、`not-allowed-in-catalog`。
-- 回退原因：`no-context`、`incompatible`、`not-declared`、`not-implemented`、`not-ready`、`timeout`、`plugin-error`、`navigation-interrupted`、`default-failed`。
+- 当前实现会产出的主要错误码：`invalid-selector`、`invalid-handle`、`stale-handle`、`not-found`、`click-failed`、`invalid-attr`、`too-many-waits`、`out-of-scope`、`page-not-ready`、`invalid-url`、`rate-limited`、`invalid-args`、`invalid-key`、`storage-limit`、`storage-total-limit`、`invalid-list`、`too-many-episodes`、`too-many-qualities`、`invalid-item`、`invalid-name`、`invalid-json`、`plugin-error`、`not-implemented`、`declared-not-implemented`、`implemented-not-declared`、`plugin-not-loaded`、`capability-timeout`、`execution-timeout`、`invalid-result`、`tool-timeout`、`unknown-tool`、`import-not-found`、`import-path-invalid`、`import-not-declared`、`import-network-failed`、`import-integrity-failed`、`import-redirect-invalid`、`too-many-modules`、`module-too-large`、`modules-too-large`、`module-parse-error`、`module-load-error`、`plugin-load-error`、`not-allowed-in-catalog`。`runtime-restarted`、`context-destroyed`、`navigation-interrupted` 等为保留码（watchdog/runtime 重建尚未实现）。
+- 回退原因：`no-context`、`incompatible`、`not-declared`、`not-implemented`、`not-ready`、`timeout`、`plugin-error`、`default-failed`（当前主要写入这些）。
 
 ## 7. 安装、仓库与更新
 
 - 仓库清单 `{version?, name, desc?, plugins:[{id,name,version,desc,icon?,manifest?,files?:[{path,url?,sha256?}]}]}`；仓库清单 ≤2MB，plugins 超过 500 截断。
 - 仓库 `files[]` 列出全部本地模块；省略则只下载入口脚本。
-- 本地安装：zip（≤20MB、单文件 ≤5MB、条目 ≤500、压缩比 ≤100×、禁路径穿越；必须含合法 `plugin.json`）或单插件清单 URL（按 `files` 下载）。
+- 本地安装：zip（≤20MB、单文件 ≤5MB、条目 ≤500、压缩比 ≤100×、禁路径穿越；必须含合法 `plugin.json`）或单插件清单 URL（按 `files` 下载）。安装期会做静态 import/export-from/字面量动态 import 校验（zip 与清单 URL 共用）。当前未对 zip symlink 做平台级检测。
 - 同 id 跨来源需 `switchSource=true` 显式切换；同仓库新版本大于已装才更新；安装/更新失败不覆盖旧插件。
 - 插件更新/卸载/禁用/清数据会销毁对应 QuickJS context；用户数据默认保留，可勾选删除。
 

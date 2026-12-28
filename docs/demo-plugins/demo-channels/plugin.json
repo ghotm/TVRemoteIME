@@ -5,16 +5,26 @@
   "desc": "纯静态插件示例：只提供分组与频道，不写脚本能力。",
   "apiVersion": 2,
   "minKernel": 2,
-  "script": "plugin.js",
-  "categories": [{ "tag": "live", "name": "直播" }],
+  "categories": [
+    {
+      "tag": "live",
+      "name": "直播"
+    }
+  ],
   "groups": [
     {
       "id": "cctv",
       "name": "央视示例",
       "category": "live",
       "channels": [
-        { "name": "CCTV-1 综合", "url": "https://tv.cctv.com/live/cctv1/" },
-        { "name": "CCTV-13 新闻", "url": "https://tv.cctv.com/live/cctv13/" }
+        {
+          "name": "CCTV-1 综合",
+          "url": "https://tv.cctv.com/live/cctv1/"
+        },
+        {
+          "name": "CCTV-13 新闻",
+          "url": "https://tv.cctv.com/live/cctv13/"
+        }
       ]
     }
   ]

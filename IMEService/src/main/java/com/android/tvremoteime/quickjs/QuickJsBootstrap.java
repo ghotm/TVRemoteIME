@@ -38,50 +38,56 @@ function makeEnv(envJson, mode, method, group, paramsJson){
   return env;
 }
 var videoListeners={play:[],pause:[],ended:[]};
-function makeVideoCtl(state){
+function makeVideoCtl(state, mode){
   var ctl={};
+  function vhc(method,args){ var a=args||{}; a.__mode=mode||'player'; return hostCall(method,a); }
   function apply(s){ if(!s||typeof s!=='object')return; ctl.found=!!s.found; ctl.currentTime=Number(s.currentTime)||0; ctl.duration=Number(s.duration)||0; ctl.paused=!!s.paused; ctl.ended=!!s.ended; }
   apply(state);
-  ctl.play=function(){ return hostCall('video.play',{}).then(unwrap).then(function(r){ return !!r; }); };
-  ctl.pause=function(){ return hostCall('video.pause',{}).then(unwrap).then(function(r){ return !!r; }); };
-  ctl.seek=function(d){ return hostCall('video.seek',{delta:Number(d)||0}).then(unwrap).then(function(r){ return !!r; }); };
-  ctl.refresh=function(){ return hostCall('video.get',{}).then(function(s){ apply(s); return ctl; }); };
+  ctl.play=function(){ return vhc('video.play',{}).then(unwrap).then(function(r){ return !!r; }); };
+  ctl.pause=function(){ return vhc('video.pause',{}).then(unwrap).then(function(r){ return !!r; }); };
+  ctl.seek=function(d){ return vhc('video.seek',{delta:Number(d)||0}).then(unwrap).then(function(r){ return !!r; }); };
+  ctl.refresh=function(){ return vhc('video.get',{}).then(function(s){ apply(s); return ctl; }); };
   ctl.on=function(ev,cb){
     if(typeof cb!=='function')return Promise.resolve(false);
     var key=String(ev||'');
     if(!videoListeners[key]) videoListeners[key]=[];
     if(videoListeners[key].indexOf(cb)<0) videoListeners[key].push(cb);
-    return hostCall('video.subscribe',{}).then(function(){ return true; },function(){ return false; });
+    return vhc('video.subscribe',{}).then(function(){ return true; },function(){ return false; });
   };
   return ctl;
 }
 function makeCtx(env){
   var ctx={ env:env };
+  var envMode=env.mode||'player';
+  function hc(method,args){ var a=args||{}; a.__mode=envMode; return hostCall(method,a); }
   ctx.http={ request:function(url,opts){
-    return hostCall('http.request',{url:String(url||''),opts:opts||{}}).then(function(r){
-      if(!r||typeof r!=='object') r={ok:false,status:0,body:'',error:'invalid-response'};
+    function finish(r){
+      if(!r||typeof r!=='object') r={ok:false,status:0,body:'',error:'invalid-response',code:'invalid-response'};
       r.text=function(){ return Promise.resolve(r.body===undefined||r.body===null?'':String(r.body)); };
       r.json=function(){ return new Promise(function(res,rej){ try{ res(JSON.parse(String(r.body||''))); }catch(e){ rej(mkErr('invalid-json','响应不是合法 JSON')); } }); };
       return r;
+    }
+    return hc('http.request',{url:String(url||''),opts:opts||{}}).then(finish,function(e){
+      return finish({ok:false,status:0,body:'',error:(e&&e.message)?String(e.message):String(e),code:(e&&e.code)?String(e.code):'request-error'});
     });
   } };
   ctx.dom={
-    query:function(sel){ return hostCall('dom.query',{selector:sel}).then(unwrap); },
-    queryAll:function(sel){ return hostCall('dom.queryAll',{selector:sel}).then(unwrap); },
-    click:function(target){ return hostCall('dom.click',{target:target}).then(unwrap); },
-    text:function(target){ return hostCall('dom.text',{target:target}).then(unwrap); },
-    attr:function(target,name){ return hostCall('dom.attr',{target:target,name:name}).then(unwrap); },
-    wait:function(sel,timeoutMs){ return hostCall('dom.wait',{selector:sel,timeoutMs:timeoutMs}).then(unwrap); }
+    query:function(sel){ return hc('dom.query',{selector:sel}).then(unwrap); },
+    queryAll:function(sel){ return hc('dom.queryAll',{selector:sel}).then(unwrap); },
+    click:function(target){ return hc('dom.click',{target:target}).then(unwrap); },
+    text:function(target){ return hc('dom.text',{target:target}).then(unwrap); },
+    attr:function(target,name){ return hc('dom.attr',{target:target,name:name}).then(unwrap); },
+    wait:function(sel,timeoutMs){ return hc('dom.wait',{selector:sel,timeoutMs:timeoutMs}).then(unwrap); }
   };
-  ctx.video=function(){ return hostCall('video.get',{}).then(function(s){ return makeVideoCtl(unwrap(s)); }); };
-  ctx.navigate=function(url){ return hostCall('navigate',{url:String(url||'')}).then(unwrap); };
-  ctx.episodes={ set:function(list){ return hostCall('episodes.set',{list:list}).then(unwrap); } };
-  ctx.qualities={ set:function(list,currentIndex){ return hostCall('qualities.set',{list:list,currentIndex:currentIndex}).then(unwrap); } };
+  ctx.video=function(){ return hc('video.get',{}).then(function(s){ return makeVideoCtl(unwrap(s), envMode); }); };
+  ctx.navigate=function(url){ return hc('navigate',{url:String(url||'')}).then(unwrap); };
+  ctx.episodes={ set:function(list){ return hc('episodes.set',{list:list}).then(unwrap); } };
+  ctx.qualities={ set:function(list,currentIndex){ return hc('qualities.set',{list:list,currentIndex:currentIndex}).then(unwrap); } };
   ctx.storage={
-    get:function(key){ return hostCall('storage.get',{key:String(key||'')}).then(unwrap); },
-    set:function(key,value){ return hostCall('storage.set',{key:String(key||''),value:value===undefined?null:value}).then(unwrap); }
+    get:function(key){ return hc('storage.get',{key:String(key||'')}).then(unwrap); },
+    set:function(key,value){ return hc('storage.set',{key:String(key||''),value:value===undefined?null:value}).then(unwrap); }
   };
-  ctx.log=function(){ var args=[]; for(var i=0;i<arguments.length;i++){ var a=arguments[i]; if(typeof a==='string')args.push(a); else { try{args.push(JSON.stringify(a));}catch(e){args.push(String(a));} } } return hostCall('log',{message:args.join(' ')}); };
+  ctx.log=function(){ var args=[]; for(var i=0;i<arguments.length;i++){ var a=arguments[i]; if(typeof a==='string')args.push(a); else { try{args.push(JSON.stringify(a));}catch(e){args.push(String(a));} } } return hc('log',{message:args.join(' ')}); };
   return ctx;
 }
 globalThis.__tvHostDeliverEvent=function(json){

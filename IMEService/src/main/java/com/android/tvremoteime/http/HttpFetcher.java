@@ -145,7 +145,7 @@ public class HttpFetcher {
                 if (bytes == null) {
                     throw new IOException("Response too large (>" + maxBytes + " bytes) at " + current);
                 }
-                return new Fetched(bytes, parseCharset(conn.getContentType()), code);
+                return new Fetched(bytes, parseCharset(conn.getContentType()), code, current);
             } finally {
                 conn.disconnect();
             }
@@ -346,15 +346,22 @@ public class HttpFetcher {
         public final String charset;
         /** HTTP 响应状态码（2xx/3xx 跟随后的最终响应；3xx 分支不会构造 Fetched）。 */
         public final int status;
+        /** 跟随重定向后的最终 URL（仅 fetchBytes 结果有值）。 */
+        public final String finalUrl;
 
         public Fetched(byte[] data, String charset) {
-            this(data, charset, 200);
+            this(data, charset, 200, null);
         }
 
         public Fetched(byte[] data, String charset, int status) {
+            this(data, charset, status, null);
+        }
+
+        public Fetched(byte[] data, String charset, int status, String finalUrl) {
             this.data = data;
             this.charset = charset;
             this.status = status;
+            this.finalUrl = finalUrl;
         }
     }
 }

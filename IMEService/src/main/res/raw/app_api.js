@@ -190,7 +190,7 @@
       liveSources: '/live/sources', liveBackups: '/live/backups', liveApply: '/live/apply',
       liveRestore: '/live/restore', liveAdd: '/live/addSource', liveRemove: '/live/removeSource',
       liveMerge: '/live/merge',
-      browserMenu: '/browser/menu', browserOpen: '/browser/open', browserCookie: '/browser/cookie', browserCookieClear: '/browser/cookieClear',
+      browserMenu: '/browser/menu', browserOpen: '/browser/open', browserCookieClear: '/browser/cookieClear',
       browserPlugins: '/browser/plugins', browserRepos: '/browser/repos', browserInstallLocal: '/browser/installLocal',
       browserCatalogRefresh: '/browser/catalog/refresh', browserCatalogStatus: '/browser/catalog/status',
       browserDebug: '/browser/debug', browserDebugSource: '/browser/debug/source', browserDebugClear: '/browser/debug/clear',

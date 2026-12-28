@@ -20,7 +20,10 @@ import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -744,6 +747,79 @@ public class PluginStore {
         }
     }
 
+    private static final Pattern IMPORT_STMT_RE = Pattern.compile(
+            "(?s)\\bimport\\s+(?:[^'\";]*?\\s+from\\s+)?[\"']([^\"']+)[\"']");
+    private static final Pattern EXPORT_FROM_RE = Pattern.compile(
+            "(?s)\\bexport\\s+[^'\";]*?\\s+from\\s+[\"']([^\"']+)[\"']");
+    private static final Pattern DYNAMIC_IMPORT_RE = Pattern.compile(
+            "\\bimport\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)");
+
+    private static String resolveRelativeImport(String fromRel, String spec) {
+        String base = fromRel;
+        int slash = base.lastIndexOf('/');
+        base = slash >= 0 ? base.substring(0, slash + 1) : "";
+        String combined = base + spec;
+        List<String> parts = new ArrayList<>();
+        for (String seg : combined.replace('\\', '/').split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (parts.isEmpty()) return null;
+                parts.remove(parts.size() - 1);
+            } else parts.add(seg);
+        }
+        if (parts.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) { if (i > 0) sb.append('/'); sb.append(parts.get(i)); }
+        return sb.toString();
+    }
+
+    /** 安装期静态 import/export-from/字面量动态 import 校验（zip 与清单 URL 共用）。 */
+    private static void validateStaticImports(Map<String, byte[]> files, JSONObject manifest) throws IOException {
+        Set<String> declared = null;
+        JSONArray fa = manifest.optJSONArray("files");
+        if (fa != null) {
+            declared = new HashSet<>();
+            for (int i = 0; i < fa.length(); i++) {
+                String p = sanitizePluginPath(fa.optString(i, ""));
+                if (p != null) declared.add(p);
+            }
+        }
+        Set<String> remotes = new HashSet<>();
+        JSONArray ra = manifest.optJSONArray("remoteModules");
+        if (ra != null) {
+            for (int i = 0; i < ra.length(); i++) {
+                JSONObject rm = ra.optJSONObject(i);
+                if (rm != null) remotes.add(normalizeRemoteUrl(rm.optString("url", "")));
+            }
+        }
+        for (Map.Entry<String, byte[]> en : files.entrySet()) {
+            String rel = en.getKey();
+            if (!(rel.endsWith(".js") || rel.endsWith(".mjs"))) continue;
+            String src = new String(en.getValue(), "UTF-8");
+            List<String> specs = new ArrayList<>();
+            Matcher m = IMPORT_STMT_RE.matcher(src);
+            while (m.find()) specs.add(m.group(1));
+            Matcher m2 = EXPORT_FROM_RE.matcher(src);
+            while (m2.find()) specs.add(m2.group(1));
+            Matcher m3 = DYNAMIC_IMPORT_RE.matcher(src);
+            while (m3.find()) specs.add(m3.group(1));
+            for (String spec : specs) {
+                if (spec.startsWith("https://")) {
+                    if (!remotes.contains(normalizeRemoteUrl(spec))) throw new IOException("import-not-declared：" + spec);
+                } else if (spec.startsWith("http://") || spec.startsWith("data:") || spec.startsWith("file:")) {
+                    throw new IOException("import-not-declared：" + spec);
+                } else if (spec.startsWith("./") || spec.startsWith("../")) {
+                    String target = resolveRelativeImport(rel, spec);
+                    if (target == null || !(target.endsWith(".js") || target.endsWith(".mjs"))) throw new IOException("import-path-invalid：" + spec);
+                    if (declared != null && !declared.contains(target)) throw new IOException("import-not-declared：" + spec);
+                    if (!files.containsKey(target)) throw new IOException("import-not-found：" + spec);
+                } else {
+                    throw new IOException("import-path-invalid：" + spec);
+                }
+            }
+        }
+    }
+
     private LinkedHashMap<String, byte[]> downloadPluginFiles(JSONObject manifest, String baseUrl) throws IOException {
         String id = manifest.optString("id", "");
         String script = manifest.optString("script", "plugin.js");
@@ -771,6 +847,7 @@ public class PluginStore {
             }
             out.put(safe, f.data);
         }
+        validateStaticImports(out, manifest);
         return out;
     }
 
@@ -931,6 +1008,10 @@ public class PluginStore {
                     if (name.startsWith("/") || name.contains("../") || name.equals("..") || name.contains("/..")) {
                         throw new IOException("zip 包含非法路径：" + name);
                     }
+                    if (e.getSize() > 0 && e.getCompressedSize() > 0
+                            && e.getSize() > e.getCompressedSize() * 100L) {
+                        throw new IOException("zip 压缩比异常：" + name);
+                    }
                     String safe = sanitizePluginPath(name);
                     if (safe == null) throw new IOException("zip 包含非法路径：" + name);
                     File out = new File(tmpExtract, safe);
@@ -976,6 +1057,7 @@ public class PluginStore {
                     files.put(rel, readFile(f).getBytes("UTF-8"));
                 }
             }
+            validateStaticImports(files, manifest);
             return finishInstall(manifest, files, "zip", "zip:" + zipFile.getName(), false);
         } finally {
             deleteRecursive(tmpExtract);

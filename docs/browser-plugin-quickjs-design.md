@@ -42,7 +42,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 ### 2.1 组件职责
 
 - **QuickJsRuntimeHost（进程单例）**：唯一 JSRuntime、唯一宿主线程 `quickjs-host`、JSContext 表、定时器、宿主函数、调用超时中断、内存上限/栈限制；OOM/崩溃后重建 runtime 并通知调用失败。
-- **JSContext**：**每个插件一个 JSContext**（同一 `plugin.json.script` 加载一次，player 模式能力与 catalog 模式方法共用；不再按入口拆分）。不同插件 context 的 `global` 不互通；context 内只有 QuickJS 标准能力 + 少量全局 polyfill；每个插件 context 持有一个统一 `ctx` 对象（作为首个参数传给所有能力函数与目录方法）。
+- **JSContext**：**每个插件一个 JSContext**（同一 `plugin.json.script` 加载一次，player 模式能力与 catalog 模式方法共用；不再按入口拆分）。不同插件 context 的 `global` 不互通；context 内只有 QuickJS 标准能力 + 少量全局 polyfill；每次调用传入带独立 `ctx.env` 快照的 ctx facade（与插件 context 共享同一工具集与插件存储；实现上不同调用的 ctx 对象身份不同，以隔离并发 env）。
 - **NativeHostBridge**：按 context 绑定 `pluginId`（不信任插件自报身份）；每个插件 context 只创建一个**统一 `ctx`**（同一对象传给所有能力与目录方法），始终提供 `ctx.http/storage/log` + `ctx.dom/video/navigate/episodes/qualities` 全套工具；页面类工具是否可用由**当前页面会话状态/声明域**在调用时判定（无页面/未打开当前插件页面或 Page Agent 未就绪 → `page-not-ready`；页面域名不在声明域 → `out-of-scope`），而不是按 player/catalog 模式删掉 API。异步操作在 Java 线程执行，完成后回 QuickJS 宿主线程 resolve。
 - **Page Agent**：只注入 BrowserActivity 当前 WebView 主页面，**不含插件代码**；提供受控 DOM/video/默认播放控制/全屏/事件上报；通过原生 `__tvNativePage` 回传结果/事件（原生校验 callId/epoch/大小/形状）。
 - **PluginStore**：仓库清单、本地安装、插件文件、校验、原子更新、插件状态、合并菜单、动态缓存。
@@ -56,9 +56,9 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 - **一个 JSRuntime（用户所说“共用同一个 VM”）**；每个插件创建独立 **JSContext**（一个脚本、一个 context，同时服务 player/catalog 调用）。
 - Context 隔离：全局对象互不相通，不能跨 context 访问对象；每个 context 绑定独立 `ctx` 与宿主调用表。
-- **调用环境快照（防并发交错覆盖）**：`ctx.env` 中调用相关字段（`mode`/`method`/`params`/`group`）在每次宿主发起调用或事件回调**创建时固定**为该次调用的只读快照；页面实时字段（`pageUrl`/`prevUrl`/`host`/`channel`/`channelKey`）仍由宿主 getter 实时反映当前同插件页面（`ctx.env` 为每次调用独立 facade 或 getter 对象，不共享可变 `params`）。同一插件两个动态分组并发刷新时各自拿到自己的 `params`，视频/定时器事件回调拿到自己创建时的快照；`ctx.dom/video/navigate` 等工具在调用执行时按当前页面状态校验。
+- **调用环境快照（防并发交错覆盖）**：`ctx.env` 中调用相关字段（`mode`/`method`/`params`/`group`）在每次宿主发起调用或事件回调**创建时固定**为该次调用的只读快照；页面实时字段 `pageUrl`/`prevUrl`/`host`/`channelKey` 由宿主 getter 实时反映当前同插件页面；`channel` 为调用创建时快照（当前实现）（`ctx.env` 为每次调用独立 facade 或 getter 对象，不共享可变 `params`）。同一插件两个动态分组并发刷新时各自拿到自己的 `params`，视频/定时器事件回调拿到自己创建时的快照；`ctx.dom/video/navigate` 等工具在调用执行时按当前页面状态校验。
 - 生命周期：
-  - 插件 context：按插件懒创建（首次打开该插件频道或后台刷新其动态分组时）；之后页面能力调用、事件回调与目录方法**共用同一 context、同一模块实例、同一 `ctx` 对象**；按 LRU/闲置回收（默认最多 8 个 context，闲置 5 分钟且无进行中调用时回收；**附有页面的 context 不参与 LRU 回收**，切台/退出页面后才允许回收；重新调用时按需重建并重新加载模块）；插件更新/卸载/禁用/清除数据时销毁。
+  - 插件 context：按插件懒创建（首次打开该插件频道或后台刷新其动态分组时）；之后页面能力调用、事件回调与目录方法**共用同一 context、同一模块实例与同一工具集**（每次调用独立 `ctx.env` 快照 facade）；按 LRU 回收（当前实现最多 8 个 context，创建新 context 时淘汰最久未用且无进行中调用、非当前页面插件者；闲置 5 分钟定时回收尚未实现；**附有页面的 context 不参与 LRU 回收**，切台/退出页面后才允许回收；重新调用时按需重建并重新加载模块）；插件更新/卸载/禁用/清除数据时销毁。
   - **时序与重建**：context 创建含远程模块预取（最坏 60s），页面可能更早就绪：页面就绪时 context 未就绪 → 记录调试事件，`onPageLoaded`/`pickVideo` 入队（绑定 pageEpoch），context 就绪后补发（若期间已整页导航/切台则丢弃旧 pageEpoch 任务）；任何原因（LRU 以外、OOM 重启、`runtime-restarted`、插件更新后重建）重建仍附着页面的 context 后，必须对当前页面重放 `onPageLoaded`（文档要求 `onPageLoaded` 幂等）；两条路径都记调试事件。
   - 页面会话：整页导航由原生递增 pageEpoch，不换 context；SPA 路由变化只更新 `ctx.env`，不递增 pageEpoch；切台若仍是同一插件保留 context（页面级状态由 onPageLoaded 重置），换插件销毁旧 context 新建；`onPageLoaded`/播放控制等仅在 BrowserActivity 当前页面存在时调用。
   - 目录方法（catalog）调用：任意时刻可调用（不依赖 BrowserActivity 是否打开）。同一插件页面打开时，目录方法可通过同一 `ctx` 使用 `ctx.env`/`ctx.dom`/`ctx.video` 查看当前页面内容后再决定返回的频道；没有页面或当前页面不属于该插件/Page Agent 未就绪时，页面类工具统一 reject `page-not-ready`（`ctx.env` 页面字段为空），目录方法应回退到 `ctx.http.request` 等纯网络/存储路径。目录方法与页面事件/能力在 `quickjs-host` 串行执行但允许通过 `await` 交错：不要依赖跨调用的模块级可变状态；`ctx.env` 是实时对象，异步等待后可能已变化，需要快照时请在函数开头复制。
@@ -69,7 +69,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 - `quickjs-host` 单线程串行执行 JS 任务与 Promise 微任务；所有 `ctx.*` 都是宿主函数返回 Promise。
 - JS 同步调用有截止时间（interrupt handler）：能力默认 5s（`onPageLoaded` 10s、`setQuality` 10s）；catalog 方法 15s；CPU 连续同步执行超过 1s 也触发 `execution-timeout` 并销毁该 context，避免死循环拖死全部插件。
-- **同步中断限制与 watchdog（Phase 0 验证）**：QuickJS-NG 的 interrupt handler 只在主解释循环轮询，`libregexp` 的灾难性回溯正则、或其它原生长循环可能不响应中断，`quickjs-host` 可能永久挂死。要求：① Phase 0 验证 QuickJS-NG 的 ReDoS 是否可被 interrupt；② 若不可中断，则在 vendored QuickJS-NG 构建中给 `libregexp` 主循环打 interrupt 轮询补丁；③ 始终提供独立 watchdog 线程，监测 `quickjs-host` 任务停滞超过硬上限（如 10s，可配置）→ 将 runtime 标记毒化并**整体重建 JSRuntime**（旧线程可能无法强杀：标记遗弃并计数，不等待退出；达到上限则提示重启应用；所有在途调用返回 `runtime-restarted`，后续调用使用新 runtime 重新创建 context；UI 状态保留）；④ 该风险如实写入 §11。
+- **同步中断限制与 watchdog（Phase 0 验证）**（实现状态：当前按调用 timeout 设置 interrupt 截止时间并产出 `execution-timeout`，但 watchdog 重建 runtime、CPU 连续 1s 独立预算、命中后销毁 context 尚未实现，列为残余风险）：QuickJS-NG 的 interrupt handler 只在主解释循环轮询，`libregexp` 的灾难性回溯正则、或其它原生长循环可能不响应中断，`quickjs-host` 可能永久挂死。要求：① Phase 0 验证 QuickJS-NG 的 ReDoS 是否可被 interrupt；② 若不可中断，则在 vendored QuickJS-NG 构建中给 `libregexp` 主循环打 interrupt 轮询补丁；③ 始终提供独立 watchdog 线程，监测 `quickjs-host` 任务停滞超过硬上限（如 10s，可配置）→ 将 runtime 标记毒化并**整体重建 JSRuntime**（旧线程可能无法强杀：标记遗弃并计数，不等待退出；达到上限则提示重启应用；所有在途调用返回 `runtime-restarted`，后续调用使用新 runtime 重新创建 context；UI 状态保留）；④ 该风险如实写入 §11。
 - **实现红线**：UI 线程与 `quickjs-host` 禁止互相同步等待（所有桥调用异步；`evaluateJavascript`/WebView 操作必须 hop 到 UI 线程，避免双向 join 死锁）；`NativeHostBridge` 禁止跨 context 缓存或传递 `JSValue`（跨 context 使用 JSValue 属未定义行为/崩溃），只传 JSON 字符串或原生类型。
 - 宿主 I/O（http、dom、video、storage）在独立执行器/主线程运行，不在 QuickJS 线程阻塞；调用总超时（含 await）从宿主发起时计时，超时 reject + 记录调试事件。
 - 异步完成后回 `quickjs-host` resolve；context 已销毁/epoch 变化/调用已超时则丢弃并记事件。
@@ -86,7 +86,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - **本地模块**：只允许**相对路径说明符**（`./`、`../`），相对当前本地模块解析并规范化；规范化后必须在插件根目录内（越界 → `import-path-invalid`）；禁止绝对路径、裸模块名、`..` 逃逸、symlink；后缀 `.js`/`.mjs`。模块名为 `plugin://<id>@<version>/<包内相对路径>`。
   - **远程模块**：`plugin.json.remoteModules[]` 显式声明 `{url, sha256?}`（仅 `https://` 绝对 URL、路径 `.js`/`.mjs`、无凭据/无 fragment、≤2048 字符、规范化去重、≤50 个）；只有被声明的远程 URL 才可被 `import`，否则 `import-not-declared`（**不能 import 任意 CDN 未声明文件**）。
     - 本地模块可 `import` 远程 URL 字面量（如 `import {x} from "https://cdn.example.com/lib@1.2.0/mod.js"`）；远程模块内部的相对 `./`/`../` import 解析为其**远程 URL 相对路径**（解析后仍必须在 remoteModules 声明中，否则 `import-not-declared`）；远程模块**不能** import `plugin://` 本地模块（远程模块自包含）；禁止裸模块名。
-    - QuickJS loader 回调是**同步**的，不能在其中发网络请求：在创建/加载 context 前，宿主先**异步预取**该插件声明的全部 `remoteModules`（独立线程池、并发 ≤4、单模块超时 15s、总超时 60s、单模块 ≤2MB、远程总量 ≤10MB）到内存 map + 磁盘缓存并验证（见 §9.1）；loader 只从预取结果同步读取并编译。预取失败但存在有效旧缓存时使用旧缓存并记 `remote-cache-stale-used` 警告；无可用缓存则 context 加载失败 `import-network-failed`/`import-timeout`。
+    - QuickJS loader 回调是**同步**的，不能在其中发网络请求：在创建/加载 context 前，宿主先**异步预取**该插件声明的全部 `remoteModules`（独立线程池、单模块超时 15s、总超时 60s、单模块 ≤2MB、远程总量 ≤10MB；当前实现为独立线程串行预取，并发 ≤4 尚未实现）到内存 map + 磁盘缓存并验证（见 §9.1）；loader 只从预取结果同步读取并编译。预取失败但存在有效旧缓存时使用旧缓存并记 `remote-cache-stale-used` 警告；无可用缓存则 context 加载失败 `import-network-failed`/`import-timeout`。
     - 远程拉取规则：仅 HTTPS；不发送 Cookie/Authorization/任何插件提供的请求头（只带默认 UA `TVRemoteIME`）；每跳重定向仅允许 https 且目标为公网地址（复用 SSRF 校验），**重定向后的最终 URL 必须等于某个已声明 remoteModules 的规范化 URL**，否则 `import-redirect-invalid`；若声明了 `sha256` 则必须与下载字节的 SHA-256 完全一致（大小写不敏感 hex，`import-integrity-failed` 时不覆盖旧缓存）；未声明 sha 时记录实际 sha 用于调试/缓存一致性；响应非 2xx 视为失败。
     - 模块名/栈帧：远程模块以**完整 URL** 作为文件名（如 `https://cdn.example.com/lib@1.2.0/mod.js:12:5`），调试事件附该 URL 与实际 sha256；动态 `import()` 只能指向已声明且已预取的 URL。
   - 只提供插件包内的 `.js`/`.mjs` 与声明的远程模块；无 Node/Browser 内置模块、无 `fetch`/DOM/文件；`assets/` 不作为模块代码（仅静态数据保留，本期不提供读取 API）。
@@ -252,7 +252,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   | `playEpisode(ctx, ep)` | `{name,url}` | 5s | 默认回退跳转 ep.url（仅 http/https 且命中统一声明域，否则不跳转并记 `out-of-scope` 事件） |
   | `setQuality(ctx, index)` | 数字 | 10s | 无（不猜清晰度） |
 - `ctx`（**统一 ctx，同一对象也传给 §6.2 的目录方法**，不区分 PlayerContext/CatalogContext）：
-  - `ctx.env`: `{mode, pageUrl, prevUrl, host, plugin:{id,version}, channel:{name,url,category,site}|null, channelKey, group?, method?, params?}`。`ctx.env` 为**每次调用独立的 facade**：调用相关字段 `mode/group/method/params` 在调用创建时固定为只读快照（并发调用/事件互不覆盖）；页面字段（`pageUrl/prevUrl/host/channel/channelKey`）由 getter 实时读取当前同插件页面，无页面时为 `""`/null，域外 pageUrl/prevUrl 脱敏为 `scheme://host/`；SPA/整页导航实时更新。需要固定页面字段时在函数开头复制。
+  - `ctx.env`: `{mode, pageUrl, prevUrl, host, plugin:{id,version}, channel:{name,url,category,site}|null, channelKey, group?, method?, params?}`。`ctx.env` 为**每次调用独立的 facade**：调用相关字段 `mode/group/method/params` 在调用创建时固定为只读快照（并发调用/事件互不覆盖）；页面字段 `pageUrl/prevUrl/host/channelKey` 由 getter 实时读取当前同插件页面，无页面时为 `""`/null，域外 pageUrl/prevUrl 脱敏为 `scheme://host/`；SPA/整页导航实时更新。需要固定页面字段时在函数开头复制。
   - `ctx.dom`: `query/queryAll/click/text/attr/wait`（§4.2；同一插件当前页面已打开且属于声明域时可用，否则 `page-not-ready`/`out-of-scope`；目录方法同样可调用）。
   - `ctx.video()`: Promise<ctl>（§4.2）。
   - `ctx.navigate(url)`: §4.2（同一插件页面存在时也可从目录方法调用，见页面/域规则）。
@@ -414,6 +414,8 @@ filesDir/browser/
 - 网络：SSRF 公网校验/DNS rebinding 残余、重定向跨 host 剥离敏感头、Cookie 仅统一声明域、限流、日志脱敏；目录方法与页面能力的 Cookie 都来自 CookieManager 且仅声明域。
 - 源码/安装：局域网 Web 无鉴权（既有模型，用户已确认）；插件未签名风险由用户自担；zip slip/symlink/大小/压缩比/路径穿越校验；source 接口只暴露已安装插件包内 `.js`/`.mjs` 模块（路径规范化白名单+哈希）；`plugins.json`/缓存原子写。
 - 调试：错误事件可能含插件代码/页面 URL；URL 脱敏、日志清洗控制字符、栈只解析当前插件文件；诊断包导出提示审核。
+
+> **实现状态记录（2026-12-28）**：当前代码已完成静态验证：全量 Java javac 0 error、JNI C 源 host clang 语法通过、Bootstrap/Page Agent JS `node --check` 通过；**尚未在 Android NDK/真机验证**。已实现：QuickJS-NG 模块加载/多文件与远程模块、统一 ctx 工具集、Page Agent、动态目录缓存/TTL、调试日志与 Web 调试页、catalogEffects 只读门控、上下文 LRU 上限 8、全局请求并发 ≤4、16MB 存储总配额、调用截止时间 `execution-timeout`、远程模块最终 URL 校验、安装期静态 import 校验。未完成/残余：watchdog 与 runtime 重建、CPU 1s 独立预算与命中销毁 context、闲置 5 分钟定时回收、远程模块预取并发 ≤4、zip symlink 平台级检测、Phase 0 真机验证项。
 
 ## 12. 依赖、构建与 Phase 0 验证
 

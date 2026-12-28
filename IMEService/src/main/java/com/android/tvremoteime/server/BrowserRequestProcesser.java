@@ -31,7 +31,6 @@ import fi.iki.elonen.NanoHTTPD;
  * - GET  /browser/repos                仓库列表
  * - POST /browser/repos | /browser/plugins | /browser/installLocal 插件仓库/安装管理
  * - POST /browser/open {name,url,autoNext,pluginId}  拉起电视端 BrowserActivity 打开网页
- * - POST /browser/cookie {url,cookie}  把 Cookie 写入 WebView CookieManager（立即 flush）
  * - POST /browser/cookieClear {url}    清除该域登录态（Cookie + WebView 缓存数据）
  */
 public class BrowserRequestProcesser implements RequestProcesser {
@@ -428,52 +427,6 @@ public class BrowserRequestProcesser implements RequestProcesser {
     }
 
     // ------------------------------------------------------------ Cookie 同步
-
-    private String handleSetCookie(String url, String cookie) throws JSONException {
-        String u = url == null ? "" : url.trim();
-        String uerr = validateUrl(u);
-        if (uerr != null) {
-            return errorJson(uerr).toString();
-        }
-        if (cookie == null || cookie.trim().isEmpty()) {
-            return errorJson("Cookie 内容为空").toString();
-        }
-        if (cookie.length() > COOKIE_MAX_LEN) {
-            return errorJson("Cookie 内容过长").toString();
-        }
-        String origin = originOf(u);
-        if (origin == null) {
-            return errorJson("无法解析网址").toString();
-        }
-        CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        int count = 0;
-        String[] parts = cookie.split(";");
-        for (String raw : parts) {
-            String part = raw.trim();
-            if (part.isEmpty()) {
-                continue;
-            }
-            int eq = part.indexOf('=');
-            if (eq <= 0) {
-                continue;
-            }
-            String key = part.substring(0, eq).trim();
-            String val = part.substring(eq + 1).trim();
-            // 禁止注入 Set-Cookie 属性段（Domain/Path/Expires 等）或控制字符
-            if (key.isEmpty() || key.indexOf(';') >= 0 || key.indexOf('\r') >= 0 || key.indexOf('\n') >= 0
-                    || val.indexOf(';') >= 0 || val.indexOf('\r') >= 0 || val.indexOf('\n') >= 0) {
-                return errorJson("Cookie 格式非法：" + key).toString();
-            }
-            cm.setCookie(origin, key + "=" + val);
-            count++;
-        }
-        cm.flush();
-        if (count == 0) {
-            return errorJson("未解析到有效的 Cookie（格式应为 k=v; k2=v2）").toString();
-        }
-        return messageJson("ok", "已写入 " + count + " 条 Cookie（域名 " + origin + "）").toString();
-    }
 
     private String handleClearCookie(String url) throws JSONException {
         String u = url == null ? "" : url.trim();

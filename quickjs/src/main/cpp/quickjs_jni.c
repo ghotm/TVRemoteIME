@@ -697,7 +697,6 @@ JNIEXPORT void JNICALL Java_com_android_tvremoteime_quickjs_QuickJsNative_native
         if (exp) (*env)->ReleaseStringUTFChars(env, export_name, exp);
         return;
     }
-    set_deadline_local(q->rt, 30000);
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, "__tvInvokeExport");
     if (!JS_IsFunction(ctx, fn)) {
@@ -719,7 +718,9 @@ JNIEXPORT void JNICALL Java_com_android_tvremoteime_quickjs_QuickJsNative_native
         for (int i = 0; i < n; i++) JS_FreeValue(ctx, argv[i]);
         if (JS_IsException(ret)) {
             char *m = exception_text(ctx);
-            char *esc = make_result_json(ctx, 0, "plugin-error", m ? m : "export call failed");
+            QRt *qr = (QRt *) JS_GetRuntimeOpaque(q->rt);
+            int timedOut = (qr && qr->deadline_ms > 0 && now_ms() > qr->deadline_ms) ? 1 : 0;
+            char *esc = make_result_json(ctx, 0, timedOut ? "execution-timeout" : "plugin-error", m ? m : "export call failed");
             free(m);
             java_on_invocation_settled(q->context_id, cid, 0, esc);
             free(esc);

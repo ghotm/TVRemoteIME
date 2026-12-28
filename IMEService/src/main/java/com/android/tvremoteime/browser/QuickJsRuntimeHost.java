@@ -60,6 +60,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     private final HandlerThread hostThread;
     private final Handler hostHandler;
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService pageExecutor = Executors.newCachedThreadPool();
     private final ScheduledExecutorService timerExecutor = Executors.newScheduledThreadPool(3);
     private final DebugLogStore debugLog = DebugLogStore.getInstance();
 
@@ -71,12 +72,17 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     private final AtomicInteger contextSeq = new AtomicInteger(1);
     private final AtomicInteger callSeq = new AtomicInteger(1);
     private final Map<String, PendingInvocation> pending = new HashMap<>();
+    private final Map<String, List<ContextCallback>> contextWaiters = new HashMap<>();
     private final Map<String, ScheduledFuture<?>> timers = new HashMap<>();
     private final Map<String, ArrayDeque<Long>> requestTimes = new HashMap<>();
     private int inFlightRequests = 0;
 
     public interface Callback {
         void onResult(boolean ok, String payloadJson, String code, String message, String stack);
+    }
+
+    private interface ContextCallback {
+        void onReady(ContextEntry e);
     }
 
     private static final class ContextEntry {
@@ -89,6 +95,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         final Set<String> remoteDeclared = new HashSet<>();
         final Set<String> loadedModules = new HashSet<>();
         final long createdAt = System.currentTimeMillis();
+        volatile long lastUsedAt = createdAt;
         int ctxEpoch = 1;
 
         ContextEntry(int id, String pluginId, String version, JSONObject manifest) {
@@ -183,56 +190,69 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                            final String paramsJson, final long timeoutMs, final Callback callback) {
         hostHandler.post(new Runnable() {
             @Override public void run() {
-                ContextEntry entry = ensureContext(pluginId);
-                if (entry == null) {
-                    callback.onResult(false, "", "plugin-not-loaded", "插件上下文不可用", "");
-                    return;
-                }
-                String callId = "c" + entry.id + "_" + callSeq.getAndIncrement();
-                final PendingInvocation inv = new PendingInvocation(callId, entry.id, callback);
-                pending.put(callId, inv);
-                if (timeoutMs > 0) {
-                    inv.timeout = timerExecutor.schedule(new Runnable() {
-                        @Override public void run() {
-                            hostHandler.post(new Runnable() {
-                                @Override public void run() {
-                                    PendingInvocation p = pending.remove(callId);
-                                    if (p == null || p.settled) return;
-                                    p.settled = true;
-                                    p.callback.onResult(false, "", "capability-timeout", "插件调用超时", "");
-                                }
-                            });
+                withContext(pluginId, new ContextCallback() {
+                    @Override public void onReady(final ContextEntry entry) {
+                        if (entry == null) {
+                            callback.onResult(false, "", "plugin-not-loaded", "插件上下文不可用", "");
+                            return;
                         }
-                    }, timeoutMs, TimeUnit.MILLISECONDS);
-                }
-                JSONObject env = new JSONObject();
-                try {
-                    PageAgentBridge pb = pageBridge;
-                    if (pb != null && pluginId.equals(pb.currentPluginId())) {
-                        JSONObject pe = pageEnv();
-                        if (pe != null) {
-                            Iterator<String> it = pe.keys();
-                            while (it.hasNext()) {
-                                String k = it.next();
-                                env.put(k, pe.opt(k));
-                            }
+                        entry.lastUsedAt = System.currentTimeMillis();
+                        String callId = "c" + entry.id + "_" + callSeq.getAndIncrement();
+                        final PendingInvocation inv = new PendingInvocation(callId, entry.id, callback);
+                        pending.put(callId, inv);
+                        if (timeoutMs > 0) {
+                            inv.timeout = timerExecutor.schedule(new Runnable() {
+                                @Override public void run() {
+                                    hostHandler.post(new Runnable() {
+                                        @Override public void run() {
+                                            PendingInvocation p = pending.remove(callId);
+                                            if (p == null || p.settled) return;
+                                            p.settled = true;
+                                            p.callback.onResult(false, "", "capability-timeout", "插件调用超时", "");
+                                        }
+                                    });
+                                }
+                            }, timeoutMs, TimeUnit.MILLISECONDS);
+                        }
+                        JSONObject env = buildEnvFor(entry);
+                        debugLog.add(pluginId, mode, "invoke", exportName, "", "", "", "");
+                        try {
+                            QuickJsNative.nativeSetDeadline(runtimePtr, timeoutMs > 0 ? timeoutMs : 30000);
+                            QuickJsNative.nativeCallExport(entry.ptr, callId, exportName,
+                                    argsJson == null ? "[]" : argsJson, env.toString(), mode, method, group,
+                                    paramsJson == null ? "{}" : paramsJson);
+                        } catch (Throwable t) {
+                            PendingInvocation p = pending.remove(callId);
+                            if (p != null) { p.settled = true; if (p.timeout != null) p.timeout.cancel(false); }
+                            callback.onResult(false, "", "plugin-error", t.getMessage() == null ? "调用失败" : t.getMessage(), "");
                         }
                     }
-                    JSONObject p = new JSONObject();
-                    p.put("id", entry.pluginId);
-                    p.put("version", entry.version);
-                    env.put("plugin", p);
-                    if (!env.has("pageUrl")) env.put("pageUrl", "");
-                    if (!env.has("prevUrl")) env.put("prevUrl", "");
-                    if (!env.has("host")) env.put("host", "");
-                    if (!env.has("channelKey")) env.put("channelKey", "");
-                } catch (JSONException ignored) { }
-                debugLog.add(pluginId, mode, "invoke", exportName, "", "", "", "");
-                QuickJsNative.nativeCallExport(entry.ptr, callId, exportName,
-                        argsJson == null ? "[]" : argsJson, env.toString(), mode, method, group,
-                        paramsJson == null ? "{}" : paramsJson);
+                });
             }
         });
+    }
+
+    private JSONObject buildEnvFor(ContextEntry entry) {
+        JSONObject env = new JSONObject();
+        try {
+            PageAgentBridge pb = pageBridge;
+            if (pb != null && entry.pluginId.equals(pb.currentPluginId())) {
+                JSONObject pe = pageEnv();
+                if (pe != null) {
+                    Iterator<String> it = pe.keys();
+                    while (it.hasNext()) { String k = it.next(); env.put(k, pe.opt(k)); }
+                }
+            }
+            JSONObject p = new JSONObject();
+            p.put("id", entry.pluginId);
+            p.put("version", entry.version);
+            env.put("plugin", p);
+            if (!env.has("pageUrl")) env.put("pageUrl", "");
+            if (!env.has("prevUrl")) env.put("prevUrl", "");
+            if (!env.has("host")) env.put("host", "");
+            if (!env.has("channelKey")) env.put("channelKey", "");
+        } catch (JSONException ignored) { }
+        return env;
     }
 
     public void deliverEvent(final String pluginId, final String eventJson) {
@@ -247,20 +267,24 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
 
     public void notifyPageReady(final String pluginId, final int pageEpoch) {
         if (pluginId == null || pluginId.isEmpty()) return;
+        try {
+            JSONObject m = pluginStore.getManifest(pluginId);
+            if (m == null || !m.has("script")
+                    || (!hasCapability(m, "onPageLoaded") && !hasCapability(m, "pickVideo"))) return;
+        } catch (Exception e) { return; }
         hostHandler.post(new Runnable() {
             @Override public void run() {
-                ContextEntry e = pluginContexts.get(pluginId);
-                if (e == null) {
-                    // 触发懒创建；创建后由 callExport 的 ensureContext 处理
-                    e = ensureContext(pluginId);
-                }
-                if (e == null) return;
-                if (hasCapability(e, "onPageLoaded")) {
-                    callExportInternal(e, "onPageLoaded", "[]", "player", "", "", "{}", 10000, null);
-                }
-                if (hasCapability(e, "pickVideo")) {
-                    callExportInternal(e, "pickVideo", "[]", "player", "", "", "{}", 5000, null);
-                }
+                withContext(pluginId, new ContextCallback() {
+                    @Override public void onReady(final ContextEntry e) {
+                        if (e == null) return;
+                        if (hasCapability(e, "onPageLoaded")) {
+                            callExportInternal(e, "onPageLoaded", "[]", "player", "", "", "{}", 10000, null);
+                        }
+                        if (hasCapability(e, "pickVideo")) {
+                            callExportInternal(e, "pickVideo", "[]", "player", "", "", "{}", 5000, null);
+                        }
+                    }
+                });
             }
         });
     }
@@ -301,6 +325,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             p.put("version", e.version);
             env.put("plugin", p);
         } catch (JSONException ignored) { }
+        QuickJsNative.nativeSetDeadline(runtimePtr, timeout > 0 ? timeout : 5000);
         QuickJsNative.nativeCallExport(e.ptr, callId, exp, argsJson, env.toString(), mode, method, group, paramsJson);
     }
 
@@ -309,6 +334,10 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             @Override public void run() {
                 ContextEntry e = pluginContexts.remove(pluginId);
                 if (e != null) destroyEntry(e);
+                if (pageBridge != null && pluginId != null && pluginId.equals(pageBridge.currentPluginId())) {
+                    // 更新/重建后若页面仍附着该插件，重放 onPageLoaded（插件应幂等）
+                    notifyPageReady(pluginId, 0);
+                }
             }
         });
     }
@@ -350,58 +379,165 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
 
     // ------------------------------------------------------------ 上下文管理（quickjs-host 线程）
 
-    private ContextEntry ensureContext(String pluginId) {
-        if (pluginId == null || pluginId.isEmpty()) return null;
+    private void withContext(final String pluginId, final ContextCallback cb) {
+        if (pluginId == null || pluginId.isEmpty()) { cb.onReady(null); return; }
         ContextEntry existing = pluginContexts.get(pluginId);
-        if (existing != null && existing.ready) return existing;
+        if (existing != null && existing.ready) { cb.onReady(existing); return; }
+        List<ContextCallback> waiters = contextWaiters.get(pluginId);
+        if (waiters != null) {
+            waiters.add(cb);
+            return;
+        }
+        waiters = new ArrayList<>();
+        waiters.add(cb);
+        contextWaiters.put(pluginId, waiters);
         if (runtimePtr == 0) {
             Log.e(TAG, "runtime 未就绪");
-            return null;
+            completeWaiters(pluginId, null);
+            return;
         }
         try {
             JSONObject manifest = pluginStore.getManifest(pluginId);
+            if (manifest == null) {
+                completeWaiters(pluginId, null);
+                return;
+            }
             if (!PluginStore.isApiCompatible(manifest.optInt("apiVersion", PluginStore.KERNEL_API_VERSION))
                     || manifest.optInt("minKernel", 0) > PluginStore.KERNEL_VERSION) {
                 debugLog.add(pluginId, "player", "compat", "incompatible", "plugin-not-loaded", "API 不兼容", "", "incompatible");
-                return null;
+                completeWaiters(pluginId, null);
+                return;
             }
             String version = manifest.optString("version", "0");
-            ContextEntry entry = new ContextEntry(contextSeq.getAndIncrement(), pluginId, version, manifest);
-            try { prefetchRemoteModules(entry, manifest); } catch (Exception e) {
-                debugLog.add(pluginId, "player", "module", "import-network-failed", "import-network-failed", e.getMessage(), "", "");
-                return null;
+            final ContextEntry entry = new ContextEntry(contextSeq.getAndIncrement(), pluginId, version, manifest);
+            JSONArray remotes = manifest.optJSONArray("remoteModules");
+            if (remotes != null && remotes.length() > 0) {
+                // 网络预取放到独立线程池，quickjs-host 线程不被网络阻塞
+                ioExecutor.execute(new Runnable() {
+                    @Override public void run() {
+                        boolean ok = true;
+                        try {
+                            prefetchRemoteModules(entry, entry.manifest);
+                        } catch (Exception ex) {
+                            ok = false;
+                            debugLog.add(entry.pluginId, "player", "module", "import-network-failed", "import-network-failed",
+                                    ex.getMessage() == null ? "remote module prefetch failed" : ex.getMessage(), "", "");
+                        }
+                        final boolean prefetchOk = ok;
+                        hostHandler.post(new Runnable() {
+                            @Override public void run() {
+                                if (!prefetchOk) { completeWaiters(entry.pluginId, null); return; }
+                                createContextFromEntry(entry);
+                            }
+                        });
+                    }
+                });
+            } else {
+                createContextFromEntry(entry);
             }
-            int ctxId = entry.id;
-            long ptr = QuickJsNative.nativeCreateContext(runtimePtr, ctxId, QuickJsBootstrap.JS);
-            if (ptr == 0) {
-                debugLog.add(pluginId, "player", "context", "plugin-load-error", "plugin-load-error", "bootstrap 失败", "", "");
-                return null;
-            }
-            entry.ptr = ptr;
-            contexts.put(ctxId, entry);
-            pluginContexts.put(pluginId, entry);
-            String script = manifest.optString("script", "plugin.js");
-            String entryModule = "plugin://" + pluginId + "@" + version + "/" + script;
-            String res = QuickJsNative.nativeLoadEntry(ptr, entryModule);
-            JSONObject r = new JSONObject(res == null ? "{}" : res);
-            if (!r.optBoolean("ok", false)) {
-                String code = r.optString("error", "plugin-load-error");
-                String msg = r.optString("message", "插件加载失败");
-                debugLog.add(pluginId, "player", "load", "plugin-load-error", code, msg, "", "");
-                destroyEntry(entry);
-                pluginContexts.remove(pluginId);
-                return null;
-            }
-            entry.ready = true;
-            debugLog.add(pluginId, "player", "context", "context-created", "", "version=" + version, "", "");
-            return entry;
         } catch (Exception e) {
             Log.w(TAG, "创建插件上下文失败：" + pluginId, e);
             debugLog.add(pluginId, "player", "context", "plugin-load-error", "plugin-load-error", e.getMessage(), "", "");
-            ContextEntry ce = pluginContexts.get(pluginId);
-            if (ce != null) { destroyEntry(ce); pluginContexts.remove(pluginId); }
-            return null;
+            completeWaiters(pluginId, null);
         }
+    }
+
+    private void createContextFromEntry(final ContextEntry entry) {
+        ContextEntry already = pluginContexts.get(entry.pluginId);
+        if (already != null && already.ready) { completeWaiters(entry.pluginId, already); return; }
+        if (contexts.size() >= 8) evictOneContext();
+        long ptr = QuickJsNative.nativeCreateContext(runtimePtr, entry.id, QuickJsBootstrap.JS);
+        if (ptr == 0) {
+            debugLog.add(entry.pluginId, "player", "context", "plugin-load-error", "plugin-load-error", "bootstrap 失败", "", "");
+            completeWaiters(entry.pluginId, null);
+            return;
+        }
+        entry.ptr = ptr;
+        contexts.put(entry.id, entry);
+        pluginContexts.put(entry.pluginId, entry);
+        String script = entry.manifest.optString("script", "plugin.js");
+        String entryModule = "plugin://" + entry.pluginId + "@" + entry.version + "/" + script;
+        String res = QuickJsNative.nativeLoadEntry(ptr, entryModule);
+        JSONObject r;
+        try { r = new JSONObject(res == null ? "{}" : res); } catch (Exception e) { r = new JSONObject(); }
+        if (!r.optBoolean("ok", false)) {
+            String code = r.optString("error", "plugin-load-error");
+            String msg = r.optString("message", "插件加载失败");
+            debugLog.add(entry.pluginId, "player", "load", "plugin-load-error", code, msg, "", "");
+            destroyEntry(entry);
+            pluginContexts.remove(entry.pluginId);
+            completeWaiters(entry.pluginId, null);
+            return;
+        }
+        entry.ready = true;
+        debugLog.add(entry.pluginId, "player", "context", "context-created", "", "version=" + entry.version, "", "");
+        selfCheckExports(entry);
+        completeWaiters(entry.pluginId, entry);
+    }
+
+    private void selfCheckExports(ContextEntry entry) {
+        try {
+            String script = entry.manifest.optString("script", "plugin.js");
+            File f = pluginStore.getPluginFile(entry.pluginId, script);
+            if (f == null || !f.exists()) return;
+            String src = new String(readBytes(f), "UTF-8");
+            java.util.Set<String> found = new java.util.HashSet<>();
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(?m)^\\s*export\\s+(?:async\\s+)?(?:function|const|let|var|class)\\s+([A-Za-z_$][A-Za-z0-9_$]*)").matcher(src);
+            while (m.find()) found.add(m.group(1));
+            java.util.regex.Matcher m2 = java.util.regex.Pattern.compile(
+                    "export\\s*\\{([^}]*)\\}").matcher(src);
+            while (m2.find()) {
+                for (String part : m2.group(1).split(",")) {
+                    String p = part.trim();
+                    if (p.isEmpty()) continue;
+                    int as = p.toLowerCase(Locale.ROOT).indexOf(" as ");
+                    if (as >= 0) p = p.substring(as + 4).trim();
+                    if (!p.isEmpty()) found.add(p);
+                }
+            }
+            java.util.Set<String> expected = new java.util.HashSet<>();
+            JSONArray caps = entry.manifest.optJSONArray("capabilities");
+            if (caps != null) for (int i = 0; i < caps.length(); i++) expected.add(caps.optString(i));
+            JSONArray methods = entry.manifest.optJSONArray("methods");
+            if (methods != null) for (int i = 0; i < methods.length(); i++) expected.add(methods.optString(i));
+            for (String name : expected) {
+                if (!found.contains(name)) {
+                    debugLog.add(entry.pluginId, "player", "selfcheck", "declared-not-implemented", "declared-not-implemented", name, "", "not-implemented");
+                }
+            }
+            for (String name : found) {
+                if (!expected.contains(name)) {
+                    debugLog.add(entry.pluginId, "player", "selfcheck", "implemented-not-declared", "implemented-not-declared", name, "", "");
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void completeWaiters(String pluginId, ContextEntry entry) {
+        List<ContextCallback> ws = contextWaiters.remove(pluginId);
+        if (ws == null) return;
+        for (ContextCallback w : ws) {
+            try { w.onReady(entry); } catch (Exception e) { Log.w(TAG, "context waiter", e); }
+        }
+    }
+
+    private void evictOneContext() {
+        String pagePlugin = pageBridge == null ? "" : pageBridge.currentPluginId();
+        ContextEntry victim = null;
+        for (ContextEntry e : contexts.values()) {
+            if (e.pluginId.equals(pagePlugin)) continue;
+            boolean busy = false;
+            for (PendingInvocation p : pending.values()) {
+                if (p.contextId == e.id && !p.settled) { busy = true; break; }
+            }
+            if (busy) continue;
+            if (victim == null || e.lastUsedAt < victim.lastUsedAt) victim = e;
+        }
+        if (victim == null) return;
+        pluginContexts.remove(victim.pluginId);
+        destroyEntry(victim);
+        debugLog.add(victim.pluginId, "player", "context", "context-evicted", "", "LRU", "", "");
     }
 
     private void destroyEntry(ContextEntry e) {
@@ -423,7 +559,9 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         File dir = pluginStore.getRemoteCacheDir(entry.pluginId);
         if (!dir.exists()) dir.mkdirs();
         long total = 0;
+        long startedAt = System.currentTimeMillis();
         for (int i = 0; i < arr.length(); i++) {
+            if (System.currentTimeMillis() - startedAt > 60000L) throw new IOException("import-timeout");
             JSONObject rm = arr.optJSONObject(i);
             if (rm == null) continue;
             String rawUrl = rm.optString("url", "");
@@ -440,6 +578,13 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                     HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, null, 10000, 15000, MAX_MODULE_BYTES);
                     if (f.status < 200 || f.status >= 300) throw new IOException("HTTP " + f.status);
                     if (f.data.length > MAX_MODULE_BYTES) throw new IOException("模块过大");
+                    if (f.finalUrl != null && !f.finalUrl.isEmpty()) {
+                        String finalNorm = PluginStore.normalizeRemoteUrl(f.finalUrl);
+                        if (!entry.remoteDeclared.contains(finalNorm)) {
+                            debugLog.add(entry.pluginId, "player", "module", "import-redirect-invalid", "import-redirect-invalid", finalNorm, "", "");
+                            throw new IOException("import-redirect-invalid");
+                        }
+                    }
                     String actual = sha256Hex(f.data);
                     if (!declaredSha.isEmpty() && !declaredSha.equalsIgnoreCase(actual)) {
                         throw new IOException("import-integrity-failed");
@@ -498,7 +643,9 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     public void onHostCall(final int contextId, final String callId, final String method, final String argsJson) {
         final ContextEntry entry = contexts.get(contextId);
         if (entry == null) return;
-        ioExecutor.execute(new Runnable() {
+        boolean isPage = method != null && (method.startsWith("dom.") || method.startsWith("video.")
+                || "navigate".equals(method) || "episodes.set".equals(method) || "qualities.set".equals(method));
+        (isPage ? pageExecutor : ioExecutor).execute(new Runnable() {
             @Override public void run() {
                 JSONObject result;
                 boolean ok = true;
@@ -745,6 +892,19 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     }
 
     private JSONObject pageTool(ContextEntry entry, String op, JSONObject args) throws Exception {
+        String callMode = args.optString("__mode", "player");
+        args.remove("__mode");
+        if ("catalog".equals(callMode)) {
+            String effect = null;
+            if ("navigate".equals(op)) effect = "navigate";
+            else if ("dom.click".equals(op)) effect = "click";
+            else if ("video.play".equals(op) || "video.pause".equals(op) || "video.seek".equals(op)) effect = "videoControl";
+            else if ("episodes.set".equals(op)) effect = "episodes";
+            else if ("qualities.set".equals(op)) effect = "qualities";
+            if (effect != null && !hasCatalogEffect(entry, effect)) {
+                throw new HostError("not-allowed-in-catalog", "目录调用不允许页面副作用：" + op);
+            }
+        }
         PageAgentBridge b = pageBridge;
         if (b == null || !b.isPageReady() || !entry.pluginId.equals(b.currentPluginId())) {
             throw new HostError("page-not-ready", "当前没有该插件的页面");
@@ -764,6 +924,13 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         JSONObject wrap = new JSONObject();
         wrap.put("value", res);
         return wrap;
+    }
+
+    private static boolean hasCatalogEffect(ContextEntry entry, String effect) {
+        JSONArray a = entry.manifest.optJSONArray("catalogEffects");
+        if (a == null) return false;
+        for (int i = 0; i < a.length(); i++) if (effect.equals(a.optString(i))) return true;
+        return false;
     }
 
     private JSONObject handleHttp(ContextEntry entry, JSONObject args) throws Exception {
@@ -808,7 +975,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                 out.put("ok", f.status >= 200 && f.status < 300);
                 out.put("status", f.status);
                 out.put("body", method.equals("HEAD") ? "" : new String(f.data, f.charset != null ? f.charset : "UTF-8"));
-                if (!(f.status >= 200 && f.status < 300)) out.put("error", "HTTP " + f.status);
+                if (!(f.status >= 200 && f.status < 300)) { out.put("error", "HTTP " + f.status); out.put("code", "http-error"); }
             } else {
                 URL u = new URL(HttpFetcher.normalizeIdnPublic(url));
                 HttpURLConnection conn = (HttpURLConnection) u.openConnection();
@@ -843,13 +1010,14 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                 out.put("ok", code >= 200 && code < 400);
                 out.put("status", code);
                 out.put("body", new String(bos.toByteArray(), "UTF-8"));
-                if (!(code >= 200 && code < 400)) out.put("error", "HTTP " + code);
+                if (!(code >= 200 && code < 400)) { out.put("error", "HTTP " + code); out.put("code", "http-error"); }
             }
         } catch (Exception e) {
             out.put("ok", false);
             out.put("status", 0);
             out.put("body", "");
             out.put("error", e.getMessage() == null ? "请求失败" : e.getMessage());
+            out.put("code", "network-error");
         } finally {
             finishRequest(entry.pluginId);
         }
@@ -862,6 +1030,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             ArrayDeque<Long> q = requestTimes.get(pluginId);
             if (q == null) { q = new ArrayDeque<>(); requestTimes.put(pluginId, q); }
             while (!q.isEmpty() && now - q.peekFirst() > 60000) q.removeFirst();
+            if (inFlightRequests >= 4) return false;
             if (q.size() >= 30) return false;
             q.addLast(now);
             inFlightRequests++;
@@ -878,7 +1047,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         if (key.isEmpty() || key.length() > 128 || key.indexOf('\r') >= 0 || key.indexOf('\n') >= 0) throw new HostError("invalid-key", "存储 key 无效");
         JSONObject st = loadStorage(entry.pluginId);
         Object v = st.opt(key);
-        if (v == null) return new JSONObject();
+        if (v == null) { JSONObject nul = new JSONObject(); nul.put("__null", true); return nul; }
         JSONObject wrap = new JSONObject();
         wrap.put("value", v == JSONObject.NULL ? null : v);
         return wrap;
@@ -892,6 +1061,17 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         st.put(key, value == null ? JSONObject.NULL : value);
         byte[] data = st.toString().getBytes("UTF-8");
         if (data.length > 1024 * 1024) throw new HostError("storage-limit", "单插件存储超过 1MB 上限");
+        long total = data.length;
+        File udRoot = new File(new File(appContext.getFilesDir(), "browser"), "userdata");
+        File[] dirs = udRoot.listFiles();
+        File targetFile = pluginStore.getStorageFile(entry.pluginId);
+        if (dirs != null) {
+            for (File d : dirs) {
+                File sf = new File(d, "storage.json");
+                if (sf.exists() && !sf.equals(targetFile)) total += sf.length();
+            }
+        }
+        if (total > 16L * 1024 * 1024) throw new HostError("storage-total-limit", "插件存储总量超过 16MB 上限");
         File f = pluginStore.getStorageFile(entry.pluginId);
         File parent = f.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
