@@ -1496,11 +1496,8 @@ public class BrowserActivity extends Activity {
             cfg.put("autoNextSelector", ch != null && isValidSelector(ch.selector) ? ch.selector : "");
             String js = "window.__tvPageConfig=" + jsonForJs(cfg) + ";\n"
                     + buildFullscreenEngineJs() + "\n" + PageAgentScript.JS;
+            pageReady = false;
             webView.evaluateJavascript(js, null);
-            pageReady = true;
-            if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) {
-                qjsHost.notifyPageReady(currentPluginId, pageEpoch);
-            }
         } catch (Exception e) {
             pageReady = false;
             Log.w(TAG, "注入 Page Agent 失败", e);
@@ -3136,6 +3133,13 @@ setInterval(function(){playAll();},1500);
         try {
             JSONObject e = new JSONObject(eventJson == null ? "{}" : eventJson);
             String ev = e.optString("event", "");
+            if ("pageReady".equals(ev)) {
+                pageReady = true;
+                if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) {
+                    qjsHost.notifyPageReady(currentPluginId, pageEpoch);
+                }
+                return;
+            }
             if ("videoEvent".equals(ev)) {
                 String name = e.optString("name", "");
                 if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) {

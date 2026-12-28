@@ -95,6 +95,7 @@ window.__tvPageAgent={
 })();
 setInterval(playAll,1500);
 playAll();
+nativeEvent({event:'pageReady'});
 })();
 """;
 }
