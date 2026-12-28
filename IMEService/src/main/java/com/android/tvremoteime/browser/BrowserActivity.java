@@ -151,8 +151,8 @@ public class BrowserActivity extends Activity {
     private String currentUrl = "";
     private String currentName = "";
     private boolean autoNext = true;
-    private String previousPageUrl = "";
-    private String currentPageUrl = "";
+    private volatile String previousPageUrl = "";
+    private volatile String currentPageUrl = "";
 
     private boolean drawerOpen = false;
     private int drawerSelected = -1;
@@ -161,7 +161,7 @@ public class BrowserActivity extends Activity {
     private volatile JSONArray pluginRuntime = new JSONArray();
     private volatile Map<String, Set<String>> pluginDomains = new HashMap<>();
     private volatile String currentPluginId = "";
-    private ChannelItem currentChannel;
+    private volatile ChannelItem currentChannel;
     private volatile boolean pageReady = false;
     private volatile int pageEpoch = 0;
     private volatile QuickJsRuntimeHost qjsHost;
