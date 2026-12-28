@@ -1,6 +1,8 @@
-# 网页视频插件体系整体设计（QuickJS 全新设计）
+# 网页视频插件体系整体设计（QuickJS-NG 全新设计）
 
-> 状态：设计定稿候选，**不实施**，等待评审/拍板后才编排实施计划。
+> 状态：设计定稿，已获用户确认并开始按本设计实施（不再保留旧 iframe 插件）。
+> 运行时引擎已锁定 **QuickJS-NG**（https://github.com/quickjs-ng/quickjs）。本文后文“QuickJS”均指 QuickJS-NG；具体上游 tag/commit 与 Android 构建方式在 Phase 0 验证记录中锁定。
+>
 > 本方案从零重写，不兼容旧 iframe/旧插件/旧字段；旧设计仅保留核心目的：
 > 手机 Web 管理插件与频道、点击频道电视打开网页自动全屏播放、MENU 抽屉切台/选集/清晰度、插件控制播放与页面自动化、动态频道、调试能定位到插件代码行。
 
@@ -57,8 +59,8 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - **调用环境快照（防并发交错覆盖）**：`ctx.env` 中调用相关字段（`mode`/`method`/`params`/`group`）在每次宿主发起调用或事件回调**创建时固定**为该次调用的只读快照；页面实时字段（`pageUrl`/`prevUrl`/`host`/`channel`/`channelKey`）仍由宿主 getter 实时反映当前同插件页面（`ctx.env` 为每次调用独立 facade 或 getter 对象，不共享可变 `params`）。同一插件两个动态分组并发刷新时各自拿到自己的 `params`，视频/定时器事件回调拿到自己创建时的快照；`ctx.dom/video/navigate` 等工具在调用执行时按当前页面状态校验。
 - 生命周期：
   - 插件 context：按插件懒创建（首次打开该插件频道或后台刷新其动态分组时）；之后页面能力调用、事件回调与目录方法**共用同一 context、同一模块实例、同一 `ctx` 对象**；按 LRU/闲置回收（默认最多 8 个 context，闲置 5 分钟且无进行中调用时回收；**附有页面的 context 不参与 LRU 回收**，切台/退出页面后才允许回收；重新调用时按需重建并重新加载模块）；插件更新/卸载/禁用/清除数据时销毁。
-  - **时序与重建**：context 创建含远程模块预取（最坏 60s），页面可能更早就绪：页面就绪时 context 未就绪 → 记录调试事件，`onPageLoaded`/`pickVideo` 入队（绑定 nav epoch），context 就绪后补发（若期间已整页导航/切台则丢弃旧 epoch 任务）；任何原因（LRU 以外、OOM 重启、`runtime-restarted`、插件更新后重建）重建仍附着页面的 context 后，必须对当前页面重放 `onPageLoaded`（文档要求 `onPageLoaded` 幂等）；两条路径都记调试事件。
-  - 页面会话：整页导航/SPA 只增加 nav epoch，不换 context；切台若仍是同一插件保留 context（页面级状态由 onPageLoaded 重置），换插件销毁旧 context 新建；`onPageLoaded`/播放控制等仅在 BrowserActivity 当前页面存在时调用。
+  - **时序与重建**：context 创建含远程模块预取（最坏 60s），页面可能更早就绪：页面就绪时 context 未就绪 → 记录调试事件，`onPageLoaded`/`pickVideo` 入队（绑定 pageEpoch），context 就绪后补发（若期间已整页导航/切台则丢弃旧 pageEpoch 任务）；任何原因（LRU 以外、OOM 重启、`runtime-restarted`、插件更新后重建）重建仍附着页面的 context 后，必须对当前页面重放 `onPageLoaded`（文档要求 `onPageLoaded` 幂等）；两条路径都记调试事件。
+  - 页面会话：整页导航由原生递增 pageEpoch，不换 context；SPA 路由变化只更新 `ctx.env`，不递增 pageEpoch；切台若仍是同一插件保留 context（页面级状态由 onPageLoaded 重置），换插件销毁旧 context 新建；`onPageLoaded`/播放控制等仅在 BrowserActivity 当前页面存在时调用。
   - 目录方法（catalog）调用：任意时刻可调用（不依赖 BrowserActivity 是否打开）。同一插件页面打开时，目录方法可通过同一 `ctx` 使用 `ctx.env`/`ctx.dom`/`ctx.video` 查看当前页面内容后再决定返回的频道；没有页面或当前页面不属于该插件/Page Agent 未就绪时，页面类工具统一 reject `page-not-ready`（`ctx.env` 页面字段为空），目录方法应回退到 `ctx.http.request` 等纯网络/存储路径。目录方法与页面事件/能力在 `quickjs-host` 串行执行但允许通过 `await` 交错：不要依赖跨调用的模块级可变状态；`ctx.env` 是实时对象，异步等待后可能已变化，需要快照时请在函数开头复制。
 - 共享资源风险：所有 context 共享 JSRuntime 堆（全局 64MB 上限）与宿主线程；单个插件死循环由 interrupt 中断并销毁该 context（但见 §3.2 的 RegExp/原生长调用限制与 watchdog 兜底）；全局 OOM/致命错误则重启整个 JSRuntime，所有 context 失效重建（调用返回 `runtime-restarted`，UI 状态保留并显示恢复提示）。不能对单个插件做严格内存隔离（残余风险，如实声明）。
 - 无 `window/document/fetch/XMLHttpRequest/WebSocket/localStorage/Worker/Atomics/WebAssembly/require/process`；QuickJS std/os 模块不暴露。
@@ -67,7 +69,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 - `quickjs-host` 单线程串行执行 JS 任务与 Promise 微任务；所有 `ctx.*` 都是宿主函数返回 Promise。
 - JS 同步调用有截止时间（interrupt handler）：能力默认 5s（`onPageLoaded` 10s、`setQuality` 10s）；catalog 方法 15s；CPU 连续同步执行超过 1s 也触发 `execution-timeout` 并销毁该 context，避免死循环拖死全部插件。
-- **同步中断限制与 watchdog（Phase 0 验证）**：QuickJS 的 interrupt handler 只在主解释循环轮询，`libregexp` 的灾难性回溯正则、或其它原生长循环可能不响应中断，`quickjs-host` 可能永久挂死。要求：① Phase 0 分别验证 Bellard quickjs / quickjs-ng 的 ReDoS 是否可被 interrupt；② 若不可中断，则在 vendored 构建中给 `libregexp` 主循环打 interrupt 轮询补丁；③ 始终提供独立 watchdog 线程，监测 `quickjs-host` 任务停滞超过硬上限（如 10s，可配置）→ 将 runtime 标记毒化并**整体重建 JSRuntime**（丢弃旧线程/上下文，所有在途调用返回 `runtime-restarted`，后续调用重新创建 context；UI 状态保留）；④ 该风险如实写入 §11。
+- **同步中断限制与 watchdog（Phase 0 验证）**：QuickJS-NG 的 interrupt handler 只在主解释循环轮询，`libregexp` 的灾难性回溯正则、或其它原生长循环可能不响应中断，`quickjs-host` 可能永久挂死。要求：① Phase 0 验证 QuickJS-NG 的 ReDoS 是否可被 interrupt；② 若不可中断，则在 vendored QuickJS-NG 构建中给 `libregexp` 主循环打 interrupt 轮询补丁；③ 始终提供独立 watchdog 线程，监测 `quickjs-host` 任务停滞超过硬上限（如 10s，可配置）→ 将 runtime 标记毒化并**整体重建 JSRuntime**（旧线程可能无法强杀：标记遗弃并计数，不等待退出；达到上限则提示重启应用；所有在途调用返回 `runtime-restarted`，后续调用使用新 runtime 重新创建 context；UI 状态保留）；④ 该风险如实写入 §11。
 - **实现红线**：UI 线程与 `quickjs-host` 禁止互相同步等待（所有桥调用异步；`evaluateJavascript`/WebView 操作必须 hop 到 UI 线程，避免双向 join 死锁）；`NativeHostBridge` 禁止跨 context 缓存或传递 `JSValue`（跨 context 使用 JSValue 属未定义行为/崩溃），只传 JSON 字符串或原生类型。
 - 宿主 I/O（http、dom、video、storage）在独立执行器/主线程运行，不在 QuickJS 线程阻塞；调用总超时（含 await）从宿主发起时计时，超时 reject + 记录调试事件。
 - 异步完成后回 `quickjs-host` resolve；context 已销毁/epoch 变化/调用已超时则丢弃并记事件。
@@ -75,10 +77,10 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 ### 3.3 全局环境（Bootstrap 注入）
 
-- QuickJS 标准：ES2020（Promise、async/await、JSON、Map/Set、Proxy、Symbol、BigInt、Date、Math、RegExp）、TextEncoder/TextDecoder、URL/URLSearchParams、atob/btoa、queueMicrotask（缺少则宿主补 polyfill）。
+- QuickJS-NG 插件兼容基线：ES2020（Promise、async/await、JSON、Map/Set、Proxy、Symbol、BigInt、Date、Math、RegExp）、TextEncoder/TextDecoder、URL/URLSearchParams、atob/btoa、queueMicrotask（缺少则宿主补 polyfill）。QuickJS-NG 当前版本可能支持更新语法，但插件文档以 ES2020 为最低兼容基线，插件不得依赖 ES2020 之外的语法/内置对象。
 - 宿主提供：`setTimeout/clearTimeout/setInterval/clearInterval`、`console.log/warn/error`（转 DebugLogStore，标记 ctx 调用模式/插件）。
 - 无 DOM/BOM；插件只能使用统一 `ctx` 对象和标准 JS。
-- **实现锁定**：Phase 0 确定采用 QuickJS-NG 还是 Bellard quickjs，并按其 API 重写本节（`JS_SetModuleLoaderFunc2` 为 quickjs-ng API，Bellard 为 `JS_SetModuleLoaderFunc`；`queueMicrotask` 同理）。
+- **实现锁定**：采用 QuickJS-NG；Phase 0 记录实际使用的上游 tag/commit 与构建方式（预编译 AAR 或 vendored + NDK/CMake），并按其实际 API 实现（模块加载器使用 `JS_SetModuleLoaderFunc2` 等 QuickJS-NG API）。
 - **URL 规范化算法（远程模块统一使用）**：小写 scheme/host、去默认端口（https 443）、空路径→`/`、合并 `..`/`.` 段、保留 query（去空 query `?`）、去 fragment、IDN 转 ASCII（punycode）、不接受 userinfo；dispatch/environment 校验、remoteModules 声明匹配、重定向最终 URL 校验、缓存键 `sha256(normalizedUrl)` 共用同一函数。
 - **多文件 ES Module + 远程 CDN 模块**：入口脚本按 ES Module 编译（`JS_EVAL_TYPE_MODULE`）。每个 JSContext 绑定插件包根目录 + 已声明的远程模块表，使用 QuickJS 模块加载器（`JS_SetModuleLoaderFunc2` 归一化 + loader）解析 `import`/`export ... from`/动态 `import()`：
   - **本地模块**：只允许**相对路径说明符**（`./`、`../`），相对当前本地模块解析并规范化；规范化后必须在插件根目录内（越界 → `import-path-invalid`）；禁止绝对路径、裸模块名、`..` 逃逸、symlink；后缀 `.js`/`.mjs`。模块名为 `plugin://<id>@<version>/<包内相对路径>`。
@@ -88,9 +90,9 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
     - 远程拉取规则：仅 HTTPS；不发送 Cookie/Authorization/任何插件提供的请求头（只带默认 UA `TVRemoteIME`）；每跳重定向仅允许 https 且目标为公网地址（复用 SSRF 校验），**重定向后的最终 URL 必须等于某个已声明 remoteModules 的规范化 URL**，否则 `import-redirect-invalid`；若声明了 `sha256` 则必须与下载字节的 SHA-256 完全一致（大小写不敏感 hex，`import-integrity-failed` 时不覆盖旧缓存）；未声明 sha 时记录实际 sha 用于调试/缓存一致性；响应非 2xx 视为失败。
     - 模块名/栈帧：远程模块以**完整 URL** 作为文件名（如 `https://cdn.example.com/lib@1.2.0/mod.js:12:5`），调试事件附该 URL 与实际 sha256；动态 `import()` 只能指向已声明且已预取的 URL。
   - 只提供插件包内的 `.js`/`.mjs` 与声明的远程模块；无 Node/Browser 内置模块、无 `fetch`/DOM/文件；`assets/` 不作为模块代码（仅静态数据保留，本期不提供读取 API）。
-  - 模块按 JSContext 独立缓存；循环依赖由 ES Module 标准语义处理；模块顶层代码每个 context 执行一次；禁止 top-level await（QuickJS ES2020 不支持，需在能力/函数内 async）。
+  - 模块按 JSContext 独立缓存；循环依赖由 ES Module 标准语义处理；模块顶层代码每个 context 执行一次；本期禁止 top-level await（统一在 async 能力/方法内部使用 await）。远程模块磁盘缓存为插件级共享（§9.1），loader 读取同一份已校验缓存。
   - 拦截加载错误并映射：文件不存在 `import-not-found`、路径越界/非法 `import-path-invalid`、未声明远程 URL `import-not-declared`、预取网络失败/超时 `import-network-failed`/`import-timeout`、sha/大小不符 `import-integrity-failed`、远程重定向非法 `import-redirect-invalid`、模块数超限 `too-many-modules`、单模块超限 `module-too-large`、总大小超限 `modules-too-large`、解析/运行错误 `module-parse-error`/`module-load-error`（带模块名与行列）。模块名/栈帧：本地 `plugin://<id>@<version>/<包内相对路径>:行:列`，远程为 URL:行:列。
-  - 每个 context 的模块缓存与模块计数独立；QuickJS 加载器必须在 Phase 0 真机验证（本地静态/动态 import、循环依赖、缺失模块、远程预取 + 同步 loader 读取、远程相对 import、离线缓存、sha 不匹配、动态 import、Promise 与 job 队列）。
+  - 每个 context 的模块缓存与模块计数独立；QuickJS-NG 加载器必须在 Phase 0 真机验证（本地静态/动态 import、循环依赖、缺失模块、远程预取 + 同步 loader 读取、远程相对 import、离线缓存、sha 不匹配、动态 import、Promise 与 job 队列）。
 
 ### 3.4 限额与错误码
 
@@ -117,7 +119,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   原生校验 callId 属于当前 page session、epoch 匹配、payload 形状/大小；过期/未知丢弃。
 - Page Agent 不暴露 http/storage/log/debug 原生桥；页面脚本可观察/伪造 Page Agent 结果与事件（主世界限制），伪造只影响当前页面自身 DOM/video（页面本就能操作），作为残余风险声明（§9）。
 - Page Agent → 原生事件限速/折叠：同一事件类型最小间隔 100ms，每秒最多 50 个事件；高频事件（如 routeChange/routeChange/videoEvent）按类型折叠计数并记 debug 事件 `event-throttled`；超过丢弃不阻塞。
-- **epoch 命名统一**：`pageEpoch` = 页面会话代数（整页导航/主框架切换时递增，归 Page Agent 与 navEpoch 同义，文档后续统一写 `pageEpoch`）；`ctxEpoch` = 插件 context 代数（context 创建/销毁/重建时递增）；两者独立，事件携带 `pageEpoch` 与 `ctxEpoch` 由原生校验匹配。
+- **epoch 命名统一**：`pageEpoch` = 页面会话代数（整页导航/主框架切换时递增，Page Agent/原生/调试事件统一使用该名称）；`ctxEpoch` = 插件 context 代数（context 创建/销毁/重建时递增）；两者独立，事件携带 `pageEpoch` 与 `ctxEpoch` 由原生校验匹配。
 - **目录调用模式默认只读页面**：`catalog` 调用（groups[].provider 方法）可使用只读页面工具 `ctx.dom.query/queryAll/text/attr/wait` 与 `ctx.video()` 只读状态（`found/currentTime/duration/paused/ended`、`on`/`refresh`）；**写/有副作用工具** `ctx.navigate`、`ctx.dom.click`、`ctx.video().play/pause/seek`、`ctx.episodes.set`、`ctx.qualities.set` 默认拒绝 `not-allowed-in-catalog`。插件可在 `plugin.json.catalogEffects[]` 显式声明允许的副作用（取值 `navigate|click|videoControl|episodes|qualities`，≤5 项）才可用；未声明即拒绝并记调试事件。
 - 无可用页面时（BrowserActivity 未打开、Page Agent 尚未就绪、或当前页面不属于该插件 context）：任何调用方的 `ctx.dom/video/navigate/episodes.set/qualities.set` 均立即 `page-not-ready`（目录方法也适用；插件可捕获后走 `ctx.http.request` 等）；有同一插件页面打开时目录方法同样可以使用这些页面工具。
 
@@ -136,7 +138,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - 全屏：CSS 固定铺满优先（`[data-tvfs]` fixed 100vw/100vh、隐藏页面干扰层、`window.__tvFullscreen={try,request,exit,isFull}`；最多 12 次尝试、1.5s 间隔）→ 点击全屏按钮 → 原生真实触摸桥（授予 user activation）→ requestFullscreen 兜底；用户退出后 EXITED 不再自动全屏，显式 request 才重置。
 - 页面事件：
   - video 事件：Page Agent 监听主 video 的 play/pause/ended，上报原生→转 QuickJS 回调。
-  - 导航：原生 `onPageFinished` 与 Page Agent 的 `history.pushState/replaceState/popstate/hashchange`、`load` 事件；SPA 路由变化只更新 `ctx.env`（pageUrl/prevUrl），不改 epoch、不重载脚本；主框架整页导航由原生递增 nav epoch，清空 handles/episodes/qualities/pickVideo 与在途调用（reject `navigation-interrupted`），重新注入 Page Agent，调用 `onPageLoaded`。
+  - 导航：原生 `onPageFinished` 与 Page Agent 的 `history.pushState/replaceState/popstate/hashchange`、`load` 事件；SPA 路由变化只更新 `ctx.env`（pageUrl/prevUrl），不改 epoch、不重载脚本；主框架整页导航由原生递增 pageEpoch，清空 handles/episodes/qualities/pickVideo 与在途调用（reject `navigation-interrupted`），重新注入 Page Agent，调用 `onPageLoaded`。
 - 页面域门控（统一声明域，见 §5.1）：只有当前 `location.host` 命中插件声明域时 `dom/video/episodes.set/qualities.set` 生效，否则 `out-of-scope`；域外 `env.pageUrl/prevUrl` 脱敏为 `scheme://host/`；context 继续存活，回到声明域恢复；`navigate` 目标必须在声明域。
 - `ctx.navigate(url)`：仅 http/https 且 URL host 在声明域；原生主线程 `webView.loadUrl`（push 历史、整页导航由原生处理）；域外 `out-of-scope`；导航前退出 custom 全屏。
 - 错误页/渲染进程崩溃/SSL 错误/iframe（自定义全屏）事件：原生产生 `page-error` 调试事件；自定义全屏由页面 `onShowCustomView` 处理并上报状态。
@@ -187,7 +189,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - 文件/入口：`script` 为**插件包内相对路径**，默认 `plugin.js`，允许子目录（如 `src/plugin.js`），必须为 `.js`/`.mjs`；禁止绝对路径、`..`、反斜杠、URL；规范化后必须在插件根目录内。**单一入口脚本同时导出 player 能力与 catalog 方法**（按 capability/method 名直接命名导出，二者共用模块命名空间、不能重名）；可 `import` 同包内其它相对路径模块及 `remoteModules` 声明的远程 https 模块（见 §3.3 / §6.1）。若插件既无 capabilities、methods 为空且所有分组均为静态 channels，可省略 `script`（纯静态插件）。
 - 字段校验：
   - `id`: `^[a-z0-9][a-z0-9._-]{0,63}$`；`name` ≤80；`version` ≤32 语义化比较；`desc` ≤500。
-  - `apiVersion`: 必须 = 内核 API 版本（当前 2）；`minKernel`: 0..1000 默认 0；`minUserdataVersion`: 可空 ≤32。
+  - `apiVersion`: 正整数（当前内核 `KERNEL_API_VERSION=2`）；`minKernel`: 0..1000 默认 0；`minUserdataVersion`: 可空 ≤32。兼容条件：`apiVersion == KERNEL_API_VERSION` 且 `minKernel <= KERNEL_VERSION`（当前 `KERNEL_VERSION=2`）。不兼容时不自动卸载：Web 标记“API 不兼容”，不创建/加载 JS context，静态 groups 菜单仍可展示并走内核默认能力；动态分组无缓存时为空并记录错误；能力/目录调用记 `incompatible`/`plugin-not-loaded`；兼容后自动恢复加载。
   - `capabilities`: 可选，player 能力白名单子集 `ok,play,pause,togglePlay,seek,next,prev,fullscreen,pickVideo,episodes,playEpisode,qualities,setQuality,onPageLoaded`；声明了 capabilities 时 `script` 必填。
   - `methods`: 可选字符串数组 ≤20，每项 `[A-Za-z_][A-Za-z0-9_]{0,63}`；存在带 `provider` 的分组时必须非空且 provider.method 在列表中；`capabilities` 与 `methods` 名称集合必须互斥（重名 → 校验失败 `export-name-conflict`）。声明了 methods 时 `script` 必填。
   - `domains`: 可选数组 ≤50 合法主机名；与所有静态频道/当前打开频道的域合并为**统一的插件声明域**（§5.1），用于 `ctx.http.request` Cookie 附带、`navigate` 目标、页面工具域门控；目录方法与页面能力使用同一套声明域，不再分别计算。
@@ -198,7 +200,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - `groups`: 必填 1..64；每项 `id` 同插件唯一（`^[a-z0-9][a-z0-9._-]{0,63}$`）、`name` 1..80、`category` 可空默认 `default`；**必须且只能二选一**：
     - 静态 `channels`: 数组 ≤3000（全插件合计）；每项 `name` 1..120、`url` http/https、`loginUrl` 可空 http/https、`autoNextSelector` 可空 ≤256 且通过选择器黑名单字符校验（禁 `" ' \ < > \r \n`，见 §4.2）、`site` 可空 ≤64；同组 URL 归一化去重；空数组允许。
     - 动态 `provider`: `{method 必填且在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
-  - 旧字段 `channels`（顶层）、`dynamicChannels`、`capabilities`（顶层）、`domains`（顶层）、`match`、`defaults`、`options` 一律不存在（无旧兼容；未知字段校验警告并忽略，不生效）。
+  - 旧字段（顶层 `channels`、`dynamicChannels`、`entrypoints`、`match`、`defaults`、频道项的 `options` 嵌套）一律不存在（无旧兼容；未知字段校验警告并忽略，不生效）。注意 `capabilities`、`domains` 是本版正式顶层字段。
 - **声明域（统一一套）**：所有静态 `groups[].channels[].url/loginUrl` 的 eTLD+1 ∪ 当前打开频道 URL/loginUrl 的 host 的 eTLD+1（动态频道打开时加入）∪ `domains[]`。页面技术与目录方法共用这套域：`ctx.http.request` Cookie 仅声明域附带、`ctx.navigate` 仅声明域目标、页面工具仅当前页面 host 命中声明域时生效（`out-of-scope` 否则）。动态频道的 API 域需在 `domains[]` 显式声明（未被打开的动态频道结果 host 不自动进入声明域）。匹配：host 等于域或是其子域；内置简化 PSL（后续可替换 Public Suffix List）。
 - 字段校验：入口脚本路径（包内相对、`.js`/`.mjs`、无越界）、可选 `files` 列表（包内相对文件路径，≤200 项，包含入口脚本及所有被 import 的模块/资源；禁止 `..`/绝对路径/反斜杠；zip 与仓库安装以其为全集；见 §9）。校验禁止：`provider` 指向未声明 method、动态分组和静态频道同时存在、缺失 `groups`、入口 script 缺失/路径越界。
 - 多文件模块约束：代码模块为插件包内任意允许的 `.js`/`.mjs` 相对路径；模块总数 ≤100（含入口/被 import 模块）、单模块 ≤2MB、全部模块源码合计 ≤10MB；`plugin.json` 列出 `files` 时必须包含入口与所有模块文件。
@@ -234,7 +236,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - 入口脚本可 `import` 同插件包内其它相对路径 `.js`/`.mjs` 模块，也可 `import` `plugin.json.remoteModules` 中声明的 https CDN 模块（静态 `import`/`export ... from` 与动态 `import()`；本地模块相对路径包内解析，远程模块按声明 URL 精确匹配且相对 import 解析为其远程 URL 相对路径并同样必须在声明中；远程模块不可 import 本地 `plugin://`；按 context 独立缓存；循环依赖按 ES Module 标准处理；`import-not-found`/`import-path-invalid`/`import-not-declared`/`import-network-failed`/`import-timeout`/`import-integrity-failed`/`import-redirect-invalid`/`too-many-modules`/`module-too-large`/`modules-too-large`/`module-parse-error`/`module-load-error`/`dynamic-import-failed` 等错误码；模块问题记调试事件并带模块名:行:列，远程模块模块名为其 URL）。
 - 不再有 `globalThis.__tvPlayerPlugin` / `__tvCatalogPlugin` / `window` 注册对象；不要依赖任何全局插件对象；无 Node/Browser 内置模块、无文件读取、无 `fetch`（用 `ctx.http.request`）；`assets/` 不作为模块代码（本期不提供读取 API）。
 - 每个插件 context 加载时执行入口及其依赖模块的顶层代码一次（模块级变量在 context 生命周期内保持，player/catalog 模式共用）；页面级状态请在 `onPageLoaded` 重置（不要假设 catalog 调用与页面调用不会交错）；顶层语法/运行错误使加载失败并记录 `plugin-load-error`（带模块名:行:列）。
-- 声明-实现自检：入口模块加载后比较 manifest 的 capabilities ∪ methods 与入口模块命名导出函数集合：缺失 → `declared-not-implemented`；多出 → `implemented-not-declared`（不调用未声明函数）；重名/冲突在 manifest 校验阶段拒绝 `export-name-conflict`。
+- 声明-实现自检：入口模块加载后比较 manifest 的 capabilities ∪ methods 与入口模块命名导出函数集合：缺失 → 记 `declared-not-implemented` 诊断事件并按标准回退；多出 → 记 `implemented-not-declared`，不调用未声明函数；二者均为诊断事件，不阻止插件加载/安装；重名/冲突在 manifest 校验阶段拒绝 `export-name-conflict`。
 
 ### 6.1 Player 模式（同一 `script` 的页面能力，当前打开频道页适配）
 
@@ -250,7 +252,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   | `playEpisode(ctx, ep)` | `{name,url}` | 5s | 默认回退跳转 ep.url（仅 http/https 且命中统一声明域，否则不跳转并记 `out-of-scope` 事件） |
   | `setQuality(ctx, index)` | 数字 | 10s | 无（不猜清晰度） |
 - `ctx`（**统一 ctx，同一对象也传给 §6.2 的目录方法**，不区分 PlayerContext/CatalogContext）：
-  - `ctx.env`: `{mode, pageUrl, prevUrl, host, plugin:{id,version}, channel:{name,url,category,site}|null, channelKey, group?, method?, params?}`。`mode` = 当前调用类型（`player` 能力/页面事件，`catalog` 目录方法）；`group/method/params` 仅在目录调用时存在；页面字段（pageUrl/prevUrl/host/channel/channelKey）实时反映当前附着到当前插件的页面会话，无页面时为 `""`/null，域外 pageUrl/prevUrl 脱敏为 `scheme://host/`；SPA/整页导航实时更新。`ctx.env` 为实时对象，异步等待后可能因交错调用/页面变化而不同，需要快照请在函数起始复制。
+  - `ctx.env`: `{mode, pageUrl, prevUrl, host, plugin:{id,version}, channel:{name,url,category,site}|null, channelKey, group?, method?, params?}`。`ctx.env` 为**每次调用独立的 facade**：调用相关字段 `mode/group/method/params` 在调用创建时固定为只读快照（并发调用/事件互不覆盖）；页面字段（`pageUrl/prevUrl/host/channel/channelKey`）由 getter 实时读取当前同插件页面，无页面时为 `""`/null，域外 pageUrl/prevUrl 脱敏为 `scheme://host/`；SPA/整页导航实时更新。需要固定页面字段时在函数开头复制。
   - `ctx.dom`: `query/queryAll/click/text/attr/wait`（§4.2；同一插件当前页面已打开且属于声明域时可用，否则 `page-not-ready`/`out-of-scope`；目录方法同样可调用）。
   - `ctx.video()`: Promise<ctl>（§4.2）。
   - `ctx.navigate(url)`: §4.2（同一插件页面存在时也可从目录方法调用，见页面/域规则）。
@@ -289,7 +291,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 ### 6.4 日志与调试 API
 
-- `ctx.log(...args)`：字符串原样，非字符串 JSON.stringify（失败 String），空格连接，≤2000 字符；写入 DebugLogStore（mode/pluginId/version/navEpoch 标记）及每个 context 环形 200 条；不抛出。
+- `ctx.log(...args)`：字符串原样，非字符串 JSON.stringify（失败 String），空格连接，≤2000 字符；写入 DebugLogStore（mode/pluginId/version/pageEpoch/ctxEpoch 标记）及每个 context 环形 200 条；不抛出。
 - 调试事件统一 schema（详见 §8）：包含 pluginId、mode（player|catalog）、scriptSha256（入口/模块映射）、phase、event、cap/tool、code、message、stack、pluginFrames（帧含 `{module:"src/foo.js",line,column,fn,sha256}`，只认当前插件包内模块；行列准确）、callSiteFrames、lastCallSite、durationMs、脱敏后的 env 信息。
 - 不丢栈：页面/video 事件回调、定时器回调、Promise 未处理拒绝、getter 抛错、非 Error reject、默认回退异常、宿主桥异常全部记录；同步死循环/超时标 `execution-timeout` 并记录最后调用点或标无栈。
 
@@ -297,16 +299,17 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 - 每个 `groups[]` 都是二级页签；没有静态/动态两套顶层数组；`groupKey = pluginId:groupId`。
 - 静态 group：`channels` 直接展示；动态 group：`vods` 来自缓存（§5.2）。
-- 缓存 `filesDir/browser/cache/<pluginId>/<groupId>.json`：`{version, pluginId, groupId, method, fetchedAt, ttlSec, items:[...]}`，原子写；**卸载/禁用/清除数据(`clearData`)/删除仓库时清理**；插件更新时**保留缓存并标 `stale=true`**（首次打开按真值表刷新，避免更新瞬间白屏；旧 sha 不匹配的缓存条目不可用）。
+- 缓存 `filesDir/browser/cache/<pluginId>/<groupId>.json`：`{version, pluginId, groupId, method, fetchedAt, ttlSec, items:[...]}`，原子写；**卸载/禁用/清除数据(`clearData`)/删除仓库时清理**；插件更新时**保留缓存并标 `stale=true`**（避免更新瞬间白屏；stale 在真值表中视为过期，见下）。
 - **刷新触发唯一真值表（Web 与 TV 共用同一判定函数 `shouldRefresh(group, now, manual)`）**：
   - `manual=true`（用户点刷新/force）→ 必刷；
   - 无缓存（`fetchedAt==0` 或缓存文件不存在）→ 刷；
-  - 有缓存：`now - fetchedAt <= ttlSec*1000`（TTL 内）→ **不刷**（无论 refreshOnOpen）；
+  - 有缓存且 `stale=true`（插件更新后）→ 按已过期处理（即使 TTL 未到）：`refreshOnOpen=true` 刷；`false` 不自动刷（继续用旧缓存，只在手动/无缓存时刷）；
+  - 有缓存且未过期：`now - fetchedAt <= ttlSec*1000`（TTL 内）→ **不刷**（无论 refreshOnOpen）；
   - 有缓存且已过期：`refreshOnOpen=true` → 刷；`refreshOnOpen=false` → 不自动刷（继续用旧缓存，只在手动/无缓存时刷）；
   - `ttlSec=0` 表示恒过期（即 0 永远满足过期条件，配合 refreshOnOpen 决定是否自动刷）。
   - Web：点击二级分组页签时按上述判定，需要刷 → 显示加载态，调用 `POST /browser/catalog/refresh`，成功替换频道网格，失败保留旧缓存+错误条+重试按钮。Web 搜索只覆盖已加载的静态+缓存动态频道（不自动为搜索拉取所有分组）。
   - TV：打开抽屉并选中分组/左右切到动态分组时按同一判定，需要刷 → 抽屉内显示「正在刷新…」占位行，后台调用同一个 CatalogManager；完成后 `rebuildDrawerPreserveSelection()` 刷新并保持当前分组页签/焦点；失败保留旧列表+错误提示行；切走/关闭后晚到结果只更新缓存不改变当前抽屉。
-  - Web/TV 通知：刷新完成后双方通过轮询 `GET /browser/menu`（或 `GET /browser/catalog/status`）感知状态，不要求推送通道（Web 刷新接口直接返回新 items）。
+  - Web/TV 通知：Web/TV 通过轮询 `GET /browser/menu` 获取最新菜单；刷新中的 `fetching/stale/fetchedAt/lastError` 状态通过 `GET /browser/catalog/status` 获取（本版实现），不要求推送通道（Web 刷新接口直接返回新 items）。
 - `CatalogManager`（**进程单例**，QuickJsRuntimeHost/DebugLogStore 同为进程单例）：
   - 单飞：同 pluginId+groupId 并发调用共享一个 Promise；不同分组/插件总并发 ≤2。
   - 调用该插件 context 的目录方法 method(ctx, params)（传入同一个统一 ctx；若此时同一插件页面已打开，方法可通过 ctx 查看/操作页面；无页面时页面工具 page-not-ready，可走 http/storage），超时 15s；校验后写缓存；过期 token（手动刷新/version 变化）丢弃晚到结果；失败保留旧缓存并记录 `lastError`（code+message 摘要）。
@@ -315,7 +318,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - HTTP 接口：
   - `POST /browser/catalog/refresh {pluginId, groupId, force?}` → `{code:'ok', groupId, items, fetchedAt, stale:false}` 或 `{code:'error', msg, code, stale, items?}`；Web 超时 ≥30s。
   - `GET /browser/menu` 已含 `dynamic/fetchedAt/stale/error/vods`。
-  - `GET /browser/catalog/status?pluginId=&groupId=` 可选：`{fetching, stale, fetchedAt, lastError}`。
+  - `GET /browser/catalog/status?pluginId=&groupId=`（本版实现）：`{code:0, fetching, stale, fetchedAt, lastError}`。
 - 动态频道打开：`/browser/open {url,name,pluginId,groupKey?}` → 与静态频道一致；BrowserActivity 按 `pluginId` 取插件 context（同一 ctx）执行页面能力，并在统一声明域加入该 URL 的 host。
 
 ## 8. 调试与源码定位
@@ -325,7 +328,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - 采集点：模块编译/顶层运行错误、声明-实现自检、context 创建/销毁/重建、兼容失败（apiVersion/minKernel）、Page Agent 注入成功/失败/CSP/加载错误（onReceivedError/HttpError/SslError/RenderProcessGone/onConsoleMessage `[tvKernel]`）、握手/onPageLoaded/pickVideo 超时/结果、能力调用/回退原因（`fallbackReason` 枚举，见 §3.4：no-context/incompatible/not-declared/not-implemented/not-ready/timeout/plugin-error/navigation-interrupted/default-failed；与错误码一一对应）、工具错误码、DOM wait 超时、request 状态/耗时、navigate 拒绝、episodes/qualities 校验失败、storage 限额、JSON 解析失败、定时器回调异常、video 事件回调异常。
 - DebugLogStore（进程单例，HTTP 服务无 BrowserActivity 也可用）：内存环形 1000 条+关键错误独立保留（避免被 ctx.log 刷屏挤出）；每插件限速/同事件折叠；单条消息/栈长度上限（2–8KB，帧数上限）；跨线程同步；日志中 URL 脱敏、清洗 CR/LF/控制字符；不记录 Cookie/Authorization/请求体/响应体/页面文本全文。
 - 接口：
-  - `GET /browser/debug?since=&pluginId=&mode=player|catalog&level=&limit=`：增量 `{now, nextSince, truncated, active:{url,pluginId,mode,version,scriptSha256,contextState,ready,navEpoch,compat,lastError,capStats,fallbackStats}, logs:[...]}`。
+  - `GET /browser/debug?since=&pluginId=&mode=player|catalog&level=&limit=`：增量 `{now, nextSince, truncated, active:{url,pluginId,mode,version,scriptSha256,contextState,ready,pageEpoch,ctxEpoch,compat,lastError,capStats,fallbackStats}, logs:[...]}`。
   - `GET /browser/debug/source?pluginId=&file=<包内相对路径>[&sha256=<事件中的哈希>]`：id 正则校验、路径规范化后必须在插件根目录内且只允许 `.js`/`.mjs` 模块（禁止任意路径/绝对路径/`..`/symlink）；读取当前模块返回 `{file, source, version, sha256, matches}`；`Cache-Control:no-store`、`X-Content-Type-Options:nosniff`。
   - `GET /browser/debug/source?pluginId=&module=<urlencoded 完整远程URL>[&sha256=<事件中的哈希>]`：仅允许该插件 `plugin.json.remoteModules` 中声明且已缓存的远程模块（URL 规范化精确匹配），从远程模块缓存读取源码，返回 `{module, source, version, sha256, matches, remote:true}`；未声明/未缓存返回错误，绝不代理读取任意 URL/文件。
   - `POST /browser/debug/clear`：按范围清理。
@@ -370,7 +373,7 @@ filesDir/browser/
 ```
 - 清单 ≤2MB，plugins ≤500（超出截断），icon 仅 https；`manifest` 默认 `plugins/<id>/plugin.json`（相对仓库 base 或绝对 http(s)）。`files[]` 列出要安装的全部**本地**文件（含入口与所有本地 import 模块；远程模块由 plugin.json.remoteModules 在运行时预取缓存，不在 files/zip 中；path 为插件包内相对路径，url 可省略则相对仓库 base 的 `plugins/<id>/<path>`；每项可带 `sha256` 作完整性校验）；若省略 `files`，仅安装 manifest 与入口脚本（不允许依赖多文件模块或 assets）。
 - 仓库 URL 由用户手动添加；不内置官方仓库；拉取失败保留旧快照 + lastError；`refresh` 后才更新快照。
-- 安装/更新：同仓库新版本 `compareVersions >` 才更新（同版本需卸载重装）；跨来源同 id 拒绝并提示「切换来源」（`switchSource=true` 显式切换）；下载 manifest/脚本必须 2xx，失败不覆盖旧插件；更新/卸载/禁用清理 context 与缓存；更新保留 enabled 和 userdata；目录替换 tmp→.bak→新目录；`checkUpdates` 先刷新各仓库再比较；同仓库/本地清单 URL/zip 安装。
+- 安装/更新：同仓库新版本 `compareVersions >` 才更新（同版本需卸载重装）；跨来源同 id 拒绝并提示「切换来源」（`switchSource=true` 显式切换）；下载 manifest/脚本必须 2xx，失败不覆盖旧插件；**更新**：销毁旧 context、保留 enabled/userdata 与动态/远程缓存（动态缓存标 `stale=true`，远程缓存按声明 sha 校验后复用）；**卸载/禁用**：清理 context 与动态/远程缓存；目录替换 tmp→.bak→新目录；`checkUpdates` 先刷新各仓库再比较；同仓库/本地清单 URL/zip 安装。
 - 本地安装（**静态 import 依赖校验统一**：zip 与单插件清单 URL 安装共用同一实现：安装期对全部本地 `.js`/`.mjs` 做静态 import 提取（含 `export ... from`），目标必须是包内存在且（若声明 `files`）在 `files` 中的模块；发现未声明/不存在文件即安装失败 `import-not-found`/`import-not-declared`；动态 `import()` 的计算 specifier 无法静态校验，作为运行期错误处理）：
   - zip（主）：≤20MB 总量、单文件 ≤5MB、条目 ≤500、压缩比 ≤100×、禁 symlink/绝对路径/`..`/路径穿越、必须含合法 `plugin.json`；本地代码模块 `.js`/`.mjs` 每文件 ≤2MB、模块数 ≤100、JS 总字节 ≤10MB；zip 必须包含入口脚本及 `plugin.json.files`（若声明）列出的全部文件；**远程模块不从 zip 读取，也不打进插件包**（由 remoteModules 运行时预取缓存）；assets 单文件 ≤5MB/总 20MB/≤100 个；返回整体/各文件 sha256（至少返回包 `sha256` 与模块映射）供核对；临时解压目录唯一。
   - 单插件清单 URL（辅）：manifest ≤2MB；按入口脚本与 `plugin.json.files` 相对 manifest URL 下载全部模块（每文件 ≤2MB、模块数 ≤100、总量 ≤10MB；不下载 assets）；**若入口存在相对 import 但未在 `files` 声明依赖/未声明 files，则安装直接失败（缺模块）**；同 id 跨来源需先卸载（无 switchSource）。
@@ -414,15 +417,18 @@ filesDir/browser/
 
 ## 12. 依赖、构建与 Phase 0 验证
 
-- 新增 QuickJS 原生依赖（Maven AAR 或 vendored QuickJS/QuickJS-NG + CMake/NDK）。Phase 0 前锁定实现：
-  - 优先预编译 AAR（覆盖 `armeabi-v7a`/`arm64-v8a`/`x86_64`）；若无满足 Promise/async、interrupt、内存限制、ES Module（命名导出）与清晰栈的库，则在仓库增加 `:quickjs` NDK 模块并在 CI 安装 NDK/CMake。
-  - APK 体积增量、16KB page 对齐、minSdk 21 兼容性实测。
+- 新增 QuickJS-NG 原生依赖：采用 **vendored QuickJS-NG + `:quickjs` NDK/CMake 模块**（不依赖第三方 AAR；上游锁定 quickjs-ng `f7a7f07`，`QJS_VERSION 0.19.0`）。构建参考 `/workspace/NCO-AL00/cocoon` 的 Android NDK/CMake 做法，但按 QuickJS-NG 源文件与 API 调整：
+  - 源文件：`quickjs.c`、`libregexp.c`、`libunicode.c`、`dtoa.c`（QuickJS-NG 无 Bellard 版的 `cutils.c`/`libbf.c`）；编译宏 `_GNU_SOURCE`、`QJS_VERSION` 由 `quickjs.h` 提供；CMake 3.22、C11。
+  - NDK：`26.1.10909125`，CMake `3.22.1`，`-DANDROID_STL=none`；库模块 `quickjs/build.gradle` 使用 `externalNativeBuild.cmake`，ABI 至少 `armeabi-v7a`（TCL 电视）与 `arm64-v8a`、`x86_64`（模拟器/新设备）；CI 安装 `cmake;3.22.1`、`ndk;26.1.10909125` 并缓存 `.cxx`。minSdk 21 需验证；如遇 bionic `ELF64_ST_VISIBILITY` 类问题，按 cocoon 经验用 `st_other & 0x03` 兼容宏处理。
+  - JNI 宿主边界：`QuickJsNative`（JNI + `JavaVM`/全局 host 回调引用）+ 单线程 `QuickJsRuntimeHost`；JS 同步调用与宿主 Java 回调都必须在同一 quickjs-host 线程，禁止 UI 线程同步等待；native→Java 回调使用 `PushLocalFrame/PopLocalFrame`，避免局部引用表溢出。
+  - 中断/微任务：`JS_SetInterruptHandler` 按字节码计数回调，配合单调用预算；`JS_ExecutePendingJob` 在每次宿主 resolve/定时器后泵送并限制预算，防止 await 微任务死循环；watchdog 见 §3.2。`JS_SetModuleLoaderFunc2` 按 QuickJS-NG 实际 API 实现（与 Bellard 版 `JS_SetModuleLoaderFunc` 不同）。
+  - APK 体积增量（4 ABI 约数 MB）、16KB page 对齐、minSdk 21 兼容性实测。
 - Phase 0 真机（TCL Android 11 armeabi-v7a）验证项：单 JSRuntime 多 JSContext 隔离；ES Module 命名导出与多文件相对 import（静态/动态 `import()`、循环依赖、缺失模块错误、`export ... from`）；远程模块 manifest 声明 + 宿主异步预取 + 同步 loader 从预取缓存加载（静态/动态 import、远程内部相对 import、未声明 URL 拒绝、http 拒绝、重定向非法、sha 不匹配、超时/大小超限、离线旧缓存、缓存清理与 LRU）；模块加载器路径规范化越界拦截；Promise/async/await；定时器；`setTimeout` 回调异常栈；同步死循环 interrupt；内存上限与 OOM 重启；栈 `plugin://id@version/相对路径:行:列`（含 import 模块帧）精度；模块数/大小限额；context 创建/销毁/重建；启动耗时/内存峰值；**watchdog 演练（quickjs-host 停滞触发重建 `runtime-restarted` 且 UI 保留）**；**ReDoS/RegExp 回溯与 interrupt 是否在 libregexp 生效**；同 context 并发 catalog 调用 + 页面事件 + 能力调用交错（env 快照隔离）；页面先于 context 就绪时 `onPageLoaded/pickVideo` 补发；未处理拒绝/Promise rejection 捕获；armeabi-v7a 32 位 64MB 堆 + WebView 内存实测；CI 编译。
-- CI：当前只装 android-36/build-tools，需按 Phase 0 结果补充 NDK/CMake 或 AAR 依赖；保持现有签名/artifact 流程。
+- CI：当前只装 android-36/build-tools，补充 `cmake;3.22.1`、`ndk;26.1.10909125`（缓存 `quickjs/.cxx`）；保持现有签名/artifact 流程。
 
 ## 13. 实施阶段与验收
 
-1. **Phase 0**：QuickJS 依赖/ABI/构建 spike + 真机验证（见 §12），产出验证记录后再写实施计划。
+1. **Phase 0**：QuickJS-NG 依赖/ABI/构建 spike + 真机验证（见 §12），产出验证记录后再写实施计划。
 2. **Phase 1 内核 + 清单 v2 基础**：`:quickjs` 模块 + `QuickJsRuntimeHost`（runtime/context/queue/timers/interrupt/memory/restart/watchdog）+ `NativeHostBridge` + `Page Agent` + `BrowserActivity` 移除旧 iframe/BOOTSTRAP/KERNEL 注入并接入 player 会话/抽屉两级页签（d6e6c85 已有基础）；**同时实现 PluginStore v2 的 manifest v2 解析/校验 + 静态 `groups[]` 菜单合并（`groupKey`）**，使内核有菜单可用（Phase 1 依赖已就绪，不依赖 Phase 3）。
 3. **Phase 2 动态目录**：`CatalogManager`（进程单例）+ 动态 `provider` 刷新接口 + 缓存/TTL/单飞/真值表 + Web/TV 加载态 + 远程模块预取/缓存；PluginStore 补动态 provider 字段、脚本哈希、zip 安全、assets、本地/仓库更新、缓存清理。
 4. **Phase 3 调试**：DebugLogStore（进程单例）/接口/源码接口（file/module）/Web 调试页 + 声明-实现自检/回退原因/准确栈。
@@ -440,10 +446,10 @@ filesDir/browser/
 
 ## 14. 设计决定（本版已定，无旧兼容）
 
-1. 一个 JSRuntime（共享 VM）+ 每插件一个独立 JSContext；同一 `script` 模块同时导出 player 能力与 catalog 方法；**同一 ctx 对象**（player/catalog 作为调用模式，`ctx.env` 为每次调用独立快照 facade：mode/method/params 创建时固定只读，页面字段 getter 实时；模块级变量共享，调用可交错须插件自行处理并发）；context 之间不共享 global。
+1. 引擎锁定 **QuickJS-NG**；一个 JSRuntime（共享 VM）+ 每插件一个独立 JSContext；同一 `script` 模块同时导出 player 能力与 catalog 方法；**同一 ctx 对象**（player/catalog 作为调用模式，`ctx.env` 为每次调用独立快照 facade：mode/method/params 创建时固定只读，页面字段 getter 实时；模块级变量共享，调用可交错须插件自行处理并发）；context 之间不共享 global。
 2. 单入口多文件 ES Module：`plugin.json.script` 为包内相对路径（默认 plugin.js），同一入口导出 capabilities ∪ methods（互斥命名）；支持包内相对 `import`/`export from`/动态 `import()` 与 `remoteModules[]` 声明的 https CDN 模块（预取缓存后由同步 loader 加载；远程内部相对 import 必须同样声明；远程不可 import 本地；每 context 独立缓存、模块数/大小限额、远程 sha/大小/公网/重定向校验）；无全局插件对象；`plugin.json.files`/仓库 `files[]` 声明全部本地模块文件。
-3. `plugin.json`: `categories[] + groups[]`；group 二选一静态 `channels` 或动态 `provider`；频道项扁平字段；`apiVersion: 2`；旧字段全部废弃。
+3. `plugin.json`: `categories[] + groups[]`；group 二选一静态 `channels` 或动态 `provider`；频道项扁平字段；`apiVersion: 2`、`minKernel` 兼容规则见 §5.1（不兼容降级但不卸载）；旧字段全部废弃。
 4. 单一插件 context + **同一个统一 ctx**（同一对象、全套工具：env/http/dom/video/navigate/episodes/qualities/storage/log）；目录方法与页面能力共用 ctx；页面类工具按当前同插件页面/声明域在调用时门控（无页面 `page-not-ready`，域外 `out-of-scope`），不再有 CatalogContext 裁剪；**目录调用默认只读页面**（写类工具 `not-allowed-in-catalog`，需 `catalogEffects[]` 声明）；`ctx.env` 调用快照 + 页面字段实时 getter。
 5. 动态频道由 CatalogManager 后台刷新，缓存文件 `cache/<pluginId>/<groupId>.json`，失败保留旧缓存。
-6. 调试覆盖 API/生命周期/回退/栈/源码哈希，Web 调试页可选不内置电视 HUD（Phase 2 可加）。
+6. 调试覆盖 API/生命周期/回退/栈/源码哈希；**本版实现 Web 调试页（Phase 3）**；不内置电视 HUD（后续可选）。
 7. 不实现：旧 iframe 插件、旧 manifest、官方仓库、assets 作为模块代码加载、裸模块导入/未声明远程模块导入、migrations、跨插件共享数据。
