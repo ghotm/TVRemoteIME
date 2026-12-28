@@ -162,6 +162,17 @@ public class BrowserActivity extends Activity {
     private volatile Map<String, Set<String>> pluginDomains = new HashMap<>();
     private volatile String currentPluginId = "";
     private ChannelItem currentChannel;
+    private volatile boolean pageReady = false;
+    private volatile int pageEpoch = 0;
+    private volatile QuickJsRuntimeHost qjsHost;
+    private volatile PageAgentBridge pageBridge;
+    private final Map<String, PendingPageCall> pendingPageCalls = new java.util.concurrent.ConcurrentHashMap<>();
+    private final AtomicInteger pageCallSeq = new AtomicInteger(1);
+    private static final class PendingPageCall {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        volatile boolean ok;
+        volatile String payload;
+    }
 
     private final List<HistoryEntry> historyStack = new ArrayList<>();
 
@@ -279,6 +290,107 @@ public class BrowserActivity extends Activity {
     }
 
     /** 由 JS 调用的原生触摸桥：对页面全屏按钮执行真实触摸（授予 user activation）。 */
+    private final class NativePageBridge {
+        @JavascriptInterface
+        public void result(String callId, boolean ok, String payloadJson) {
+            if (callId == null) return;
+            PendingPageCall p = pendingPageCalls.remove(callId);
+            if (p == null) return;
+            p.ok = ok;
+            p.payload = payloadJson;
+            p.latch.countDown();
+        }
+        @JavascriptInterface
+        public void event(String eventJson) {
+            handlePageEvent(eventJson);
+        }
+    }
+
+    private final class PageBridgeImpl implements PageAgentBridge {
+        @Override public JSONObject pageEnv() {
+            JSONObject env = new JSONObject();
+            try {
+                env.put("pageUrl", sanitizeForEnv(currentPageUrl.isEmpty() ? currentUrl : currentPageUrl));
+                env.put("prevUrl", sanitizeForEnv(previousPageUrl));
+                env.put("host", hostOfUrl(currentPageUrl.isEmpty() ? currentUrl : currentPageUrl));
+                ChannelItem ch = currentChannel;
+                JSONObject c = new JSONObject();
+                if (ch != null) {
+                    c.put("name", ch.name == null ? "" : ch.name);
+                    c.put("url", ch.url == null ? "" : ch.url);
+                    c.put("category", ch.category == null ? "" : ch.category);
+                    c.put("site", ch.site == null ? "" : ch.site);
+                    c.put("loginUrl", ch.loginUrl == null ? "" : ch.loginUrl);
+                    env.put("channelKey", currentPluginId + ":" + stripTrailingSlash(ch.url));
+                } else {
+                    env.put("channelKey", currentPluginId + ":" + stripTrailingSlash(currentUrl));
+                }
+                env.put("channel", ch == null ? JSONObject.NULL : c);
+            } catch (JSONException ignored) { }
+            return env;
+        }
+        private String sanitizeForEnv(String url) {
+            if (url == null) return "";
+            try {
+                java.net.URL u = new java.net.URL(url);
+                String h = u.getHost();
+                if (hostDeclared(currentPluginId, h)) return url;
+                return u.getProtocol() + "://" + h + "/";
+            } catch (Exception e) { return ""; }
+        }
+        @Override public JSONObject callPage(final String op, final JSONObject args) throws Exception {
+            if (!pageReady || webView == null) {
+                JSONObject err = new JSONObject(); err.put("ok", false); err.put("code", "page-not-ready"); err.put("message", "页面未就绪"); return err;
+            }
+            if ("navigate".equals(op)) {
+                String url = args.optString("url", "");
+                if (!(url.startsWith("http://") || url.startsWith("https://"))) {
+                    JSONObject err = new JSONObject(); err.put("ok", false); err.put("code", "invalid-url"); err.put("message", "仅支持 http/https"); return err;
+                }
+                if (!isDeclaredDomain(currentPluginId, url)) {
+                    JSONObject err = new JSONObject(); err.put("ok", false); err.put("code", "out-of-scope"); err.put("message", "目标不在声明域内"); return err;
+                }
+                runOnUiThread(new Runnable() { @Override public void run() { if (isFullscreenCustom) exitCustomFullscreen(); openUrl(url, true, currentPluginId); } });
+                JSONObject ok = new JSONObject(); ok.put("ok", true); ok.put("result", true); return ok;
+            }
+            if ("episodes.set".equals(op)) return handlePageEpisodes(args);
+            if ("qualities.set".equals(op)) return handlePageQualities(args);
+            final String callId = "pg" + pageCallSeq.getAndIncrement();
+            final PendingPageCall pc = new PendingPageCall();
+            pendingPageCalls.put(callId, pc);
+            final String opLocal = op;
+            final String argsStr = args == null ? "{}" : args.toString();
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (webView == null) { pendingPageCalls.remove(callId); pc.latch.countDown(); return; }
+                    try {
+                        String js = "window.__tvPageAgent&&window.__tvPageAgent.call(" + JSONObject.quote(callId) + ","
+                                + JSONObject.quote(opLocal) + "," + JSONObject.quote(argsStr) + ")";
+                        webView.evaluateJavascript(js, null);
+                    } catch (Exception e) {
+                        pendingPageCalls.remove(callId); pc.latch.countDown();
+                    }
+                }
+            });
+            if (!pc.latch.await(35, java.util.concurrent.TimeUnit.SECONDS)) {
+                pendingPageCalls.remove(callId);
+                JSONObject err = new JSONObject(); err.put("ok", false); err.put("code", "tool-timeout"); err.put("message", "页面操作超时"); return err;
+            }
+            if (pc.payload == null) {
+                JSONObject err = new JSONObject(); err.put("ok", false); err.put("code", "page-error"); err.put("message", "页面无响应"); return err;
+            }
+            JSONObject out = new JSONObject();
+            if (pc.ok) { out.put("ok", true); out.put("result", new org.json.JSONTokener(pc.payload).nextValue()); }
+            else {
+                JSONObject e = new JSONObject(pc.payload);
+                out.put("ok", false); out.put("code", e.optString("code", "page-error")); out.put("message", e.optString("message", ""));
+            }
+            return out;
+        }
+        @Override public boolean isPageReady() { return pageReady && webView != null; }
+        @Override public String currentPluginId() { return currentPluginId; }
+    }
+
     private final class NativeTouchBridge {
         @JavascriptInterface
         public void fullscreen() {
@@ -327,6 +439,9 @@ public class BrowserActivity extends Activity {
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
 
         ensurePluginStore();
+        qjsHost = QuickJsRuntimeHost.getInstance(this);
+        pageBridge = new PageBridgeImpl();
+        qjsHost.setPageBridge(pageBridge);
         refreshRuntime();
         buildLayout();
         loadChannels();
@@ -450,7 +565,7 @@ public class BrowserActivity extends Activity {
         });
 
         webView.addJavascriptInterface(new NativeTouchBridge(), "__tvNativeTouch");
-        webView.addJavascriptInterface(new NativeToolBridge(), "__tvNativeTool");
+        webView.addJavascriptInterface(new NativePageBridge(), "__tvNativePage");
         webView.setBackgroundColor(Color.BLACK);
         if (webView.getParent() instanceof ViewGroup) {
             ((ViewGroup) webView.getParent()).removeView(webView);
@@ -474,9 +589,7 @@ public class BrowserActivity extends Activity {
         customViewContainer.setVisibility(View.GONE);
         isFullscreenCustom = false;
         customViewCallback = null;
-        registeredInstances.clear();
-        activeInstanceId = "";
-        activeInstancePluginId = "";
+        pageReady = false;
         clearReportedData();
         createWebView();
         applyThirdPartyCookies(loginMode);
@@ -513,14 +626,19 @@ public class BrowserActivity extends Activity {
                 String pid = p.optString("id", "");
                 if (pid.isEmpty()) continue;
                 Set<String> set = new HashSet<>();
-                JSONArray channels = p.optJSONArray("channels");
-                if (channels != null) {
-                    for (int c = 0; c < channels.length(); c++) {
-                        JSONObject ch = channels.optJSONObject(c);
-                        if (ch == null) continue;
-                        addChannelDomain(set, ch.optString("url", ""));
-                        JSONObject opts = ch.optJSONObject("options");
-                        if (opts != null) addChannelDomain(set, opts.optString("loginUrl", ""));
+                JSONArray groups = p.optJSONArray("groups");
+                if (groups != null) {
+                    for (int gi = 0; gi < groups.length(); gi++) {
+                        JSONObject g = groups.optJSONObject(gi);
+                        if (g == null) continue;
+                        JSONArray channels = g.optJSONArray("channels");
+                        if (channels == null) continue;
+                        for (int c = 0; c < channels.length(); c++) {
+                            JSONObject ch = channels.optJSONObject(c);
+                            if (ch == null) continue;
+                            addChannelDomain(set, ch.optString("url", ""));
+                            addChannelDomain(set, ch.optString("loginUrl", ""));
+                        }
                     }
                 }
                 JSONArray doms = p.optJSONArray("domains");
@@ -921,15 +1039,48 @@ public class BrowserActivity extends Activity {
 
     /** 抽屉在某 nav epoch 首次打开且尚无上报数据时，调用一次 episodes/qualities 能力拉取（若已声明）。 */
     private void maybePullDrawerData() {
-        if (TextUtils.isEmpty(currentPluginId)) return;
-        if (episodes.isEmpty() && episodesPullEpoch != navEpoch && hasCapability(currentPluginId, "episodes")) {
-            episodesPullEpoch = navEpoch;
-            handlePlaybackJs("window.__tvBrowser&&window.__tvBrowser.episodes&&window.__tvBrowser.episodes()");
+        if (TextUtils.isEmpty(currentPluginId) || qjsHost == null) return;
+        if (episodes.isEmpty() && episodesPullEpoch != pageEpoch && qjsHost.hasCapability(currentPluginId, "episodes")) {
+            episodesPullEpoch = pageEpoch;
+            pullList("episodes");
         }
-        if (qualities.isEmpty() && qualitiesPullEpoch != navEpoch && hasCapability(currentPluginId, "qualities")) {
-            qualitiesPullEpoch = navEpoch;
-            handlePlaybackJs("window.__tvBrowser&&window.__tvBrowser.qualities&&window.__tvBrowser.qualities()");
+        if (qualities.isEmpty() && qualitiesPullEpoch != pageEpoch && qjsHost.hasCapability(currentPluginId, "qualities")) {
+            qualitiesPullEpoch = pageEpoch;
+            pullList("qualities");
         }
+    }
+
+    private void pullList(final String kind) {
+        final String pid = currentPluginId;
+        qjsHost.callExport(pid, kind, "[]", "player", "", "", "{}", 5000, new QuickJsRuntimeHost.Callback() {
+            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                if (!ok) return;
+                try {
+                    Object v = new org.json.JSONTokener(payloadJson == null ? "null" : payloadJson).nextValue();
+                    if (!(v instanceof JSONArray)) return;
+                    final JSONArray arr = (JSONArray) v;
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        if (!pid.equals(currentPluginId)) return;
+                        if ("episodes".equals(kind) && episodes.isEmpty()) {
+                            List<JSONObject> parsed = new ArrayList<>();
+                            if (validateEpisodeList(arr, parsed) == null) {
+                                episodes.addAll(parsed);
+                                episodesEpoch = pageEpoch;
+                                if (drawerOpen) rebuildDrawerPreserveSelection();
+                            }
+                        } else if ("qualities".equals(kind) && qualities.isEmpty()) {
+                            List<String> names = new ArrayList<>();
+                            int[] cur = new int[]{-1};
+                            if (validateQualityList(arr, names, cur) == null) {
+                                qualities.addAll(names);
+                                qualitiesEpoch = pageEpoch;
+                                if (drawerOpen) rebuildDrawerPreserveSelection();
+                            }
+                        }
+                    }});
+                } catch (Exception ignored) { }
+            }
+        });
     }
 
     private void selectCurrentChannelRow() {
@@ -1032,16 +1183,14 @@ public class BrowserActivity extends Activity {
             case DrawerRow.TYPE_QUALITY: {
                 final int idx = r.index;
                 closeDrawer();
-                handlePlaybackJs("window.__tvBrowser&&window.__tvBrowser.setQuality&&window.__tvBrowser.setQuality(" + idx + ")");
+                invokeCapability("setQuality", "[" + idx + "]");
                 break;
             }
             case DrawerRow.TYPE_EPISODE: {
                 JSONObject ep = r.episode;
                 if (ep == null && r.index >= 0 && r.index < episodes.size()) ep = episodes.get(r.index);
                 closeDrawer();
-                if (ep != null) {
-                    handlePlaybackJs("window.__tvBrowser&&window.__tvBrowser.playEpisode&&window.__tvBrowser.playEpisode(" + jsonForJs(ep) + ")");
-                }
+                if (ep != null) invokeCapability("playEpisode", "[" + ep.toString() + "]");
                 break;
             }
             case DrawerRow.TYPE_CHANNEL:
@@ -1069,6 +1218,8 @@ public class BrowserActivity extends Activity {
     private void applyChannelPlugin(String pluginId) {
         String pid = pluginId == null ? "" : pluginId.trim();
         if (pid.equals(currentPluginId)) return;
+        String old = currentPluginId;
+        if (qjsHost != null && !TextUtils.isEmpty(old) && !old.equals(pid)) qjsHost.invalidatePlugin(old);
         currentPluginId = pid;
         currentChannel = null;
         clearReportedData();
@@ -1087,13 +1238,7 @@ public class BrowserActivity extends Activity {
     }
 
     private void destroyPluginFrame() {
-        registeredInstances.clear();
-        activeInstanceId = "";
-        activeInstancePluginId = "";
-        if (webView == null) return;
-        try {
-            webView.evaluateJavascript("window.__tvKernel&&window.__tvKernel.destroyFrame&&window.__tvKernel.destroyFrame()", null);
-        } catch (Exception ignored) { }
+        pageReady = false;
     }
 
     private void pushHistoryEntry(String url, String pluginId) {
@@ -1308,21 +1453,23 @@ public class BrowserActivity extends Activity {
             ChannelItem ch = findChannel(url, "");
             if (ch != null && !TextUtils.isEmpty(ch.pluginId)) currentPluginId = ch.pluginId;
         }
-        navEpoch++;
+        pageEpoch++;
         clearReportedData();
-        String instanceId = UUID.randomUUID().toString();
-        synchronized (registeredInstances) {
-            registeredInstances.clear();
-            registeredInstances.add(instanceId);
-        }
-        activeInstanceId = instanceId;
-        activeInstancePluginId = currentPluginId == null ? "" : currentPluginId;
-        JSONObject cfg = buildKernelConfig(url, previousPageUrl, instanceId);
-        String js = buildFullscreenEngineJs() + "\n" + buildKernelRuntimeJs(cfg);
         try {
+            JSONObject cfg = new JSONObject();
+            cfg.put("autoNext", autoNext);
+            ChannelItem ch = currentChannel;
+            cfg.put("autoNextSelector", ch != null && isValidSelector(ch.selector) ? ch.selector : "");
+            String js = "window.__tvPageConfig=" + jsonForJs(cfg) + ";\n"
+                    + buildFullscreenEngineJs() + "\n" + PageAgentScript.JS;
             webView.evaluateJavascript(js, null);
+            pageReady = true;
+            if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) {
+                qjsHost.notifyPageReady(currentPluginId, pageEpoch);
+            }
         } catch (Exception e) {
-            Log.w(TAG, "注入页面脚本失败", e);
+            pageReady = false;
+            Log.w(TAG, "注入 Page Agent 失败", e);
         }
     }
 
@@ -1483,10 +1630,17 @@ public class BrowserActivity extends Activity {
 
     private boolean hostDeclared(String pluginId, String host) {
         if (TextUtils.isEmpty(pluginId) || TextUtils.isEmpty(host)) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        ChannelItem cur = currentChannel;
+        if (cur != null && pluginId.equals(currentPluginId)) {
+            String chHost = hostOfUrl(cur.url);
+            if (!chHost.isEmpty() && (h.equals(etldPlusOne(chHost)) || h.endsWith("." + etldPlusOne(chHost)))) return true;
+            String lh = hostOfUrl(cur.loginUrl);
+            if (!lh.isEmpty() && (h.equals(etldPlusOne(lh)) || h.endsWith("." + etldPlusOne(lh)))) return true;
+        }
         Map<String, Set<String>> map = pluginDomains;
         Set<String> ds = map == null ? null : map.get(pluginId);
         if (ds == null) return false;
-        String h = host.toLowerCase(Locale.ROOT);
         for (String d : ds) {
             if (h.equals(d) || h.endsWith("." + d)) return true;
         }
@@ -2633,6 +2787,7 @@ setInterval(function(){playAll();},1500);
             if (!item.has("url")) return "invalid-url";
             String url = item.optString("url", "");
             if (url.length() > MAX_EPISODE_URL) return "invalid-url";
+            if (!url.isEmpty() && !(url.startsWith("http://") || url.startsWith("https://"))) return "invalid-url";
             out.add(item);
         }
         return null;
@@ -2795,7 +2950,7 @@ setInterval(function(){playAll();},1500);
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                 // OK 键 = 播放/暂停（能力未声明/失败时回退内核默认）
                 if (event.getRepeatCount() == 0) {
-                    handlePlaybackJs("window.__tvBrowser&&window.__tvBrowser.ok&&window.__tvBrowser.ok()");
+                    invokeCapability("ok", "[]");
                 }
                 return true;
             } else if (keyCode == KeyEvent.KEYCODE_BACK) {
@@ -2886,6 +3041,144 @@ setInterval(function(){playAll();},1500);
         } catch (Exception ignored) { }
     }
 
+    private void invokeCapability(final String cap, final String argsJson) {
+        final String pid = currentPluginId;
+        if (TextUtils.isEmpty(pid) || qjsHost == null || !qjsHost.hasCapability(pid, cap)) {
+            callDefaultCapability(cap, argsJson);
+            return;
+        }
+        long timeout = "setQuality".equals(cap) ? 10000 : ("onPageLoaded".equals(cap) ? 10000 : 5000);
+        qjsHost.callExport(pid, cap, argsJson, "player", "", "", "{}", timeout,
+                new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        if (!ok) {
+                            Log.w(TAG, "插件能力 " + cap + " 失败(" + code + ")，回退内核默认：" + message);
+                            callDefaultCapability(cap, argsJson);
+                        }
+                    }
+                });
+    }
+
+    private void callDefaultCapability(final String cap, String argsJson) {
+        if (webView == null) return;
+        if ("setQuality".equals(cap) || "onPageLoaded".equals(cap) || "pickVideo".equals(cap)
+                || "episodes".equals(cap) || "qualities".equals(cap)) return;
+        if ("playEpisode".equals(cap)) {
+            try {
+                JSONArray a = new JSONArray(argsJson == null ? "[]" : argsJson);
+                JSONObject ep = a.optJSONObject(0);
+                String u = ep == null ? "" : ep.optString("url", "");
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    if (isDeclaredDomain(currentPluginId, u)) {
+                        runOnUiThread(new Runnable() { @Override public void run() { openUrl(u, true, currentPluginId); } });
+                    } else {
+                        Log.w(TAG, "playEpisode 回退 URL 不在声明域内，拒绝跳转");
+                    }
+                }
+            } catch (Exception ignored) { }
+            return;
+        }
+        String op = "default." + cap;
+        String args = "{}";
+        try {
+            JSONArray a = new JSONArray(argsJson == null ? "[]" : argsJson);
+            if ("seek".equals(cap) && a.length() > 0) {
+                JSONObject o = new JSONObject();
+                o.put("delta", a.optDouble(0, 0));
+                args = o.toString();
+            }
+        } catch (Exception ignored) { }
+        final String js = "window.__tvPageAgent&&window.__tvPageAgent.call("
+                + JSONObject.quote("d" + pageCallSeq.getAndIncrement()) + "," + JSONObject.quote(op)
+                + "," + JSONObject.quote(args) + ")";
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try { if (webView != null) webView.evaluateJavascript(js, null); } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private void handlePageEvent(String eventJson) {
+        try {
+            JSONObject e = new JSONObject(eventJson == null ? "{}" : eventJson);
+            String ev = e.optString("event", "");
+            if ("videoEvent".equals(ev)) {
+                String name = e.optString("name", "");
+                if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) {
+                    JSONObject out = new JSONObject();
+                    out.put("event", name);
+                    out.put("state", e.optJSONObject("state") == null ? new JSONObject() : e.optJSONObject("state"));
+                    qjsHost.deliverEvent(currentPluginId, out.toString());
+                }
+                if ("ended".equals(name) && autoNext) {
+                    invokeCapability("next", "[]");
+                }
+            } else if ("routeChange".equals(ev)) {
+                String url = e.optString("url", "");
+                if (!url.isEmpty()) {
+                    previousPageUrl = e.optString("prevUrl", currentPageUrl);
+                    currentPageUrl = url;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private JSONObject handlePageEpisodes(JSONObject args) throws Exception {
+        final List<JSONObject> parsed = new ArrayList<>();
+        String err = validateEpisodeList(args.opt("list"), parsed);
+        if (err != null) return pageError(err, "选集列表不合法");
+        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) return pageError("out-of-scope", "当前页面不在声明域内");
+        runOnUiAndWait(new Runnable() {
+            @Override public void run() {
+                episodes.clear();
+                episodes.addAll(parsed);
+                episodesEpoch = pageEpoch;
+                if (drawerOpen) rebuildDrawerPreserveSelection();
+            }
+        });
+        JSONObject out = new JSONObject();
+        out.put("ok", true); out.put("result", true);
+        return out;
+    }
+
+    private JSONObject handlePageQualities(JSONObject args) throws Exception {
+        final List<String> names = new ArrayList<>();
+        final int[] cur = new int[]{-1};
+        String err = validateQualityList(args.opt("list"), names, cur);
+        if (err != null) return pageError(err, "清晰度列表不合法");
+        Object rawIdx = args.opt("currentIndex");
+        if (rawIdx instanceof Number) {
+            int idx = ((Number) rawIdx).intValue();
+            cur[0] = (idx >= 0 && idx < names.size()) ? idx : -1;
+        }
+        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) return pageError("out-of-scope", "当前页面不在声明域内");
+        runOnUiAndWait(new Runnable() {
+            @Override public void run() {
+                qualities.clear();
+                qualities.addAll(names);
+                currentQualityIndex = cur[0];
+                qualitiesEpoch = pageEpoch;
+                if (drawerOpen) rebuildDrawerPreserveSelection();
+            }
+        });
+        JSONObject out = new JSONObject();
+        out.put("ok", true); out.put("result", true);
+        return out;
+    }
+
+    private static JSONObject pageError(String code, String msg) throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("ok", false); out.put("code", code); out.put("message", msg);
+        return out;
+    }
+
+    private void runOnUiAndWait(final Runnable r) throws InterruptedException {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) { r.run(); return; }
+        final java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(new Runnable() { @Override public void run() { try { r.run(); } finally { l.countDown(); } } });
+        l.await(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private void handlePlaybackJs(String js) {
         if (webView == null || js == null) return;
         try {
@@ -2907,31 +3200,29 @@ setInterval(function(){playAll();},1500);
 
     private void handlePlaybackKey(int keyCode) {
         if (webView == null) return;
-        String js = null;
         switch (keyCode) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                js = "window.__tvBrowser&&window.__tvBrowser.togglePlay&&window.__tvBrowser.togglePlay()";
+                invokeCapability("togglePlay", "[]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_PLAY:
-                js = "window.__tvBrowser&&window.__tvBrowser.play&&window.__tvBrowser.play()";
+                invokeCapability("play", "[]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                js = "window.__tvBrowser&&window.__tvBrowser.pause&&window.__tvBrowser.pause()";
+                invokeCapability("pause", "[]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                js = "window.__tvBrowser&&window.__tvBrowser.seek&&window.__tvBrowser.seek(10)";
+                invokeCapability("seek", "[10]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-                js = "window.__tvBrowser&&window.__tvBrowser.seek&&window.__tvBrowser.seek(-10)";
+                invokeCapability("seek", "[-10]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
-                js = "window.__tvBrowser&&window.__tvBrowser.next&&window.__tvBrowser.next()";
+                invokeCapability("next", "[]");
                 break;
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                js = "window.__tvBrowser&&window.__tvBrowser.prev&&window.__tvBrowser.prev()";
+                invokeCapability("prev", "[]");
                 break;
         }
-        handlePlaybackJs(js);
     }
 
     @Override
@@ -2959,6 +3250,7 @@ setInterval(function(){playAll();},1500);
 
     @Override
     protected void onDestroy() {
+        try { pageReady = false; if (qjsHost != null) qjsHost.clearPageBridge(pageBridge); } catch (Exception ignored) { }
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) { }

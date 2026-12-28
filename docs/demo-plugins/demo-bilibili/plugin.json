@@ -1,14 +1,24 @@
 {
   "id": "demo-bilibili",
-  "name": "示例：哔哩哔哩",
-  "version": "1.0.0",
-  "apiVersion": 1,
-  "desc": "脚本插件示例：播放/全屏/选集/清晰度，演示 ctx.request、ctx.dom、ctx.storage 与自动清晰度",
+  "name": "示例：B站适配",
+  "version": "2.0.0",
+  "desc": "展示多文件 ES Module、统一 ctx、动态目录、选集与清晰度上报。",
+  "apiVersion": 2,
+  "minKernel": 2,
+  "script": "src/plugin.js",
   "capabilities": ["ok", "fullscreen", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"],
+  "methods": ["channels"],
   "domains": ["api.bilibili.com"],
-  "categories": [{ "tag": "bili", "name": "哔哩哔哩" }],
-  "channels": [
-    { "name": "B站首页", "url": "https://www.bilibili.com", "category": "bili" },
-    { "name": "番剧", "url": "https://www.bilibili.com/anime/", "category": "bili" }
-  ]
+  "categories": [{ "tag": "bili", "name": "B站示例" }],
+  "groups": [
+    {
+      "id": "bili-live",
+      "name": "B站动态示例",
+      "category": "bili",
+      "ttlSec": 300,
+      "refreshOnOpen": true,
+      "provider": { "method": "channels", "params": { "region": "cn" } }
+    }
+  ],
+  "files": ["src/plugin.js", "src/helper.js"]
 }

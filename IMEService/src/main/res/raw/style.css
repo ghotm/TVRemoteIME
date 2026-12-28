@@ -585,3 +585,13 @@ img { max-width: 100%; }
 	.tv-browser-plugin-form, .tv-browser-plugin-local-row, .tv-browser-plugin-clear { grid-template-columns: 1fr; }
 	.tv-browser-plugin-actions { justify-content: flex-start; }
 }
+
+/* QuickJS 插件调试页与动态分组 */
+.tv-browser-refresh{margin-left:10px;min-height:40px;padding:0 14px;border-radius:10px;border:1px solid #0369A1;background:#fff;color:#0369A1;font-size:15px;cursor:pointer}
+.tv-browser-refresh:disabled{opacity:.6;cursor:default}
+.tv-browser-group-error{color:#B91C1C;font-size:15px;margin:8px 0}
+.tv-browser-debug-list{max-height:60vh;overflow-y:auto;border:1px solid #BAE6FD;border-radius:12px;background:#F8FCFF}
+.tv-browser-debug-row{padding:10px 12px;border-bottom:1px solid #E0F2FE;font-size:14px}
+.tv-browser-debug-meta{color:#0369A1;font-size:13px;margin-bottom:4px}
+.tv-browser-debug-msg{color:#0C2A3F;white-space:pre-wrap;word-break:break-word}
+.tv-browser-debug-stack{color:#64748B;font-size:12px;white-space:pre-wrap;margin-top:4px;max-height:120px;overflow:auto}

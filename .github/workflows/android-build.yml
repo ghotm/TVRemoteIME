@@ -42,7 +42,7 @@ jobs:
       - name: 安装 SDK 平台与构建工具
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.1.0"
+          sdkmanager "platforms;android-36" "build-tools;36.1.0" "cmake;3.22.1" "ndk;26.1.10909125"
 
       - name: 配置 Gradle（含依赖缓存）
         uses: gradle/actions/setup-gradle@v4
@@ -69,6 +69,12 @@ jobs:
           else
             echo "::warning::未配置 KEYSTORE_BASE64，本次产物将不签名"
           fi
+
+      - name: 缓存 CMake/NDK 产物
+        uses: actions/cache@v4
+        with:
+          path: quickjs/.cxx
+          key: quickjs-cxx-${{ runner.os }}-ndk26.1-${{ hashFiles('quickjs/src/main/cpp/**') }}
 
       - name: 编译 Debug 与 Release
         run: ./gradlew assembleDebug assembleRelease --stacktrace

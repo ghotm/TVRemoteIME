@@ -6,7 +6,10 @@ import android.net.Uri;
 import android.util.Log;
 import android.webkit.CookieManager;
 
+import com.android.tvremoteime.browser.CatalogManager;
+import com.android.tvremoteime.browser.DebugLogStore;
 import com.android.tvremoteime.browser.PluginStore;
+import com.android.tvremoteime.browser.QuickJsRuntimeHost;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -54,6 +57,9 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/menu":
                 case "/browser/plugins":
                 case "/browser/repos":
+                case "/browser/catalog/status":
+                case "/browser/debug":
+                case "/browser/debug/source":
                     return true;
             }
             return false;
@@ -65,6 +71,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/installLocal":
                 case "/browser/open":
                 case "/browser/cookieClear":
+                case "/browser/catalog/refresh":
+                case "/browser/debug/clear":
                     return true;
             }
         }
@@ -83,6 +91,23 @@ public class BrowserRequestProcesser implements RequestProcesser {
                         return jsonResponse(handleGetPlugins());
                     case "/browser/repos":
                         return jsonResponse(messageJsonWith("ok", "ok", "list", pluginStore.listRepositories()));
+                    case "/browser/catalog/status": {
+                        CatalogManager cm = CatalogManager.getInstance();
+                        cm.init(context);
+                        return jsonResponse(cm.getStatus(context, params.get("pluginId"), params.get("groupId")).toString());
+                    }
+                    case "/browser/debug": {
+                        long since = parseLong(params.get("since"), 0);
+                        int limit = (int) parseLong(params.get("limit"), 200);
+                        JSONObject out = new JSONObject();
+                        out.put("now", DebugLogStore.getInstance().nextSince());
+                        out.put("nextSince", DebugLogStore.getInstance().nextSince());
+                        out.put("logs", DebugLogStore.getInstance().query(since, params.get("pluginId"), params.get("mode"), limit));
+                        out.put("active", new JSONObject());
+                        return jsonResponse(out.toString());
+                    }
+                    case "/browser/debug/source":
+                        return jsonResponse(handleDebugSource(params));
                     default:
                         return jsonResponse(errorJson("未知接口"));
                 }
@@ -98,6 +123,11 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext"), params.get("pluginId")));
                 case "/browser/cookieClear":
                     return jsonResponse(handleClearCookie(params.get("url")));
+                case "/browser/catalog/refresh":
+                    return jsonResponse(handleCatalogRefresh(params));
+                case "/browser/debug/clear":
+                    DebugLogStore.getInstance().clear();
+                    return jsonResponse(messageJson("ok", "日志已清理").toString());
                 default:
                     return jsonResponse(errorJson("未知接口"));
             }
@@ -156,12 +186,14 @@ public class BrowserRequestProcesser implements RequestProcesser {
             if ("install".equals(action)) {
                 boolean sw = "true".equalsIgnoreCase(params.get("switchSource"));
                 JSONObject p = pluginStore.installFromRepo(params.get("repoId"), params.get("id"), sw);
+                QuickJsRuntimeHost.getInstance(context).invalidatePlugin(params.get("id"));
                 JSONObject out = messageJson("ok", "插件已安装");
                 out.put("plugin", p);
                 return out.toString();
             }
             if ("update".equals(action)) {
                 JSONObject p = pluginStore.updatePlugin(params.get("id"));
+                QuickJsRuntimeHost.getInstance(context).invalidatePlugin(params.get("id"));
                 JSONObject out = messageJson("ok", "插件已更新");
                 out.put("plugin", p);
                 return out.toString();
@@ -169,11 +201,13 @@ public class BrowserRequestProcesser implements RequestProcesser {
             if ("uninstall".equals(action)) {
                 boolean del = "true".equalsIgnoreCase(params.get("deleteData"));
                 boolean ok = pluginStore.uninstallPlugin(params.get("id"), del);
+                if (ok) QuickJsRuntimeHost.getInstance(context).invalidatePlugin(params.get("id"));
                 return ok ? messageJson("ok", "插件已卸载").toString() : errorJson("插件未安装").toString();
             }
             if ("toggle".equals(action)) {
                 boolean en = !"false".equalsIgnoreCase(params.get("enable"));
                 boolean ok = pluginStore.setEnabled(params.get("id"), en);
+                if (ok) QuickJsRuntimeHost.getInstance(context).invalidatePlugin(params.get("id"));
                 return ok ? messageJson("ok", en ? "已启用" : "已停用").toString() : errorJson("插件未安装").toString();
             }
             if ("reorder".equals(action)) {
@@ -233,6 +267,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
             }
             if ("clearData".equals(action)) {
                 boolean cleared = pluginStore.clearUserdata(params.get("id"));
+                if (cleared) QuickJsRuntimeHost.getInstance(context).invalidatePlugin(params.get("id"));
                 return cleared ? messageJson("ok", "插件数据已清除").toString() : errorJson("插件标识非法").toString();
             }
             return errorJson("未知操作").toString();
@@ -292,6 +327,104 @@ public class BrowserRequestProcesser implements RequestProcesser {
             Log.e(TAG, "拉起网页视频页面失败", e);
             return errorJson("无法打开网页视频页面：" + shorten(e.getMessage())).toString();
         }
+    }
+
+    private static long parseLong(String s, long def) {
+        try { return s == null ? def : Long.parseLong(s.trim()); } catch (Exception e) { return def; }
+    }
+
+    private String handleCatalogRefresh(Map<String, String> params) throws Exception {
+        final String pluginId = params.get("pluginId") == null ? "" : params.get("pluginId").trim();
+        final String groupId = params.get("groupId") == null ? "" : params.get("groupId").trim();
+        final boolean force = "true".equalsIgnoreCase(params.get("force"));
+        if (pluginId.isEmpty() || groupId.isEmpty()) return errorJson("缺少插件或分组标识").toString();
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final JSONObject[] result = new JSONObject[1];
+        CatalogManager.getInstance().init(context);
+        CatalogManager.getInstance().refresh(context, pluginId, groupId, force, new QuickJsRuntimeHost.Callback() {
+            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                try {
+                    result[0] = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                } catch (Exception e) {
+                    try { result[0] = errorJson(message == null ? "刷新失败" : message); } catch (Exception ignored) { }
+                }
+                latch.countDown();
+            }
+        });
+        latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
+        if (result[0] == null) return errorJson("刷新超时").toString();
+        return result[0].toString();
+    }
+
+    private String handleDebugSource(Map<String, String> params) throws Exception {
+        String pluginId = params.get("pluginId") == null ? "" : params.get("pluginId").trim();
+        if (!pluginId.matches("^[a-z0-9][a-z0-9._-]{0,63}$")) return errorJson("插件标识非法").toString();
+        JSONObject manifest = pluginStore.getManifest(pluginId);
+        JSONObject out = new JSONObject();
+        String file = params.get("file");
+        if (file != null && !file.trim().isEmpty()) {
+            String rel = file.trim().replace('\\', '/');
+            if (!(rel.endsWith(".js") || rel.endsWith(".mjs")) || rel.contains("..") || rel.startsWith("/")) {
+                return errorJson("仅允许读取插件包内 .js/.mjs 模块").toString();
+            }
+            java.io.File f = pluginStore.getPluginFile(pluginId, rel);
+            if (f == null || !f.exists()) return errorJson("模块不存在").toString();
+            String src = readText(f);
+            String sha = sha256(src.getBytes("UTF-8"));
+            out.put("file", rel);
+            out.put("source", src);
+            out.put("version", manifest.optString("version", ""));
+            out.put("sha256", sha);
+            String expect = params.get("sha256");
+            out.put("matches", expect == null || expect.isEmpty() || expect.equalsIgnoreCase(sha));
+            return out.toString();
+        }
+        String module = params.get("module");
+        if (module == null || module.trim().isEmpty()) return errorJson("缺少 file 或 module 参数").toString();
+        String norm = PluginStore.normalizeRemoteUrl(module.trim());
+        JSONArray remotes = manifest.optJSONArray("remoteModules");
+        boolean declared = false;
+        if (remotes != null) {
+            for (int i = 0; i < remotes.length(); i++) {
+                JSONObject rm = remotes.optJSONObject(i);
+                if (rm != null) {
+                    try { if (norm.equals(PluginStore.normalizeRemoteUrl(rm.optString("url", "")))) { declared = true; break; } }
+                    catch (Exception ignored) { }
+                }
+            }
+        }
+        if (!declared) return errorJson("远程模块未声明").toString();
+        java.io.File cache = new java.io.File(pluginStore.getRemoteCacheDir(pluginId), sha256(norm.getBytes("UTF-8")) + ".js");
+        if (!cache.exists()) return errorJson("远程模块未缓存").toString();
+        String src = readText(cache);
+        String sha = sha256(src.getBytes("UTF-8"));
+        out.put("module", norm);
+        out.put("source", src);
+        out.put("version", manifest.optString("version", ""));
+        out.put("sha256", sha);
+        out.put("remote", true);
+        String expect = params.get("sha256");
+        out.put("matches", expect == null || expect.isEmpty() || expect.equalsIgnoreCase(sha));
+        return out.toString();
+    }
+
+    private static String readText(java.io.File f) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), "UTF-8");
+        } finally { try { in.close(); } catch (Exception ignored) { } }
+    }
+
+    private static String sha256(byte[] data) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] d = md.digest(data);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : d) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
     }
 
     // ------------------------------------------------------------ Cookie 同步

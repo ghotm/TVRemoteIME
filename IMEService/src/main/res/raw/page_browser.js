@@ -56,6 +56,8 @@
       var search = ref('');
       var autoNext = ref(loadAutoNext());
       var openBusy = ref(false);
+      var groupRefreshing = ref(false);
+      var groupRefreshError = ref('');
 
       // ---------- 插件管理状态
       var pluginsData = ref({ installed: [], repos: [], menu: null });
@@ -81,6 +83,10 @@
       var localUrlBusy = ref(false);
       var clearCookieUrl = ref('');
       var clearCookieBusy = ref(false);
+      var debugLogs = ref([]);
+      var debugLoading = ref(false);
+      var debugError = ref('');
+      var debugTimer = null;
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -192,6 +198,8 @@
             return;
           }
           applyMenu(data);
+          var ag = activeGroup.value;
+          if (ag && shouldRefreshGroup(ag)) refreshGroup(ag, false);
         });
       }
 
@@ -207,9 +215,40 @@
         }
         return tag || '未分类';
       }
+      function shouldRefreshGroup(g) {
+        if (!g || !g.dynamic) return false;
+        var fetched = Number(g.fetchedAt || 0);
+        if (!fetched || g.stale) return true;
+        var ttl = Number(g.ttlSec || 0);
+        var expired = ttl <= 0 || (Date.now() - fetched) > ttl * 1000;
+        return expired && g.refreshOnOpen !== false;
+      }
+      function refreshGroup(g, force) {
+        if (!g || !g.dynamic || groupRefreshing.value) return;
+        groupRefreshing.value = true;
+        groupRefreshError.value = '';
+        api.post(api.urls.browserCatalogRefresh, {
+          pluginId: g.pluginId || '', groupId: g.groupId || '', force: force ? 'true' : 'false'
+        }, { timeout: 40000, silent: true }).then(function (d) {
+          groupRefreshing.value = false;
+          if (!d) { groupRefreshError.value = '刷新失败，请重试'; return; }
+          if (d.code === 'ok') {
+            g.vods = d.items || [];
+            g.fetchedAt = d.fetchedAt || Date.now();
+            g.stale = false;
+            g.error = '';
+            return;
+          }
+          groupRefreshError.value = d.msg || '刷新失败，请重试';
+          if (Array.isArray(d.items)) g.vods = d.items;
+          loadMenu();
+        });
+      }
       function selectTag(tag) {
         activeTag.value = tag;
         search.value = '';
+        var g = activeGroup.value;
+        if (g && shouldRefreshGroup(g)) refreshGroup(g, false);
       }
 
       function openChannel(vod, group) {
@@ -252,9 +291,24 @@
         api.toast.ok(autoNext.value ? '已开启自动连播下一集（下次打开频道生效）' : '已关闭自动连播下一集（下次打开频道生效）');
       }
 
+      function loadDebug() {
+        debugLoading.value = true; debugError.value = '';
+        api.get(api.urls.browserDebug, { since: 0, limit: 200 }, { timeout: 20000, silent: true }).then(function (d) {
+          debugLoading.value = false;
+          if (!d || !Array.isArray(d.logs)) { debugError.value = '读取调试日志失败'; return; }
+          debugLogs.value = d.logs;
+        });
+      }
+      function clearDebug() {
+        api.post(api.urls.browserDebugClear, {}, { timeout: 15000 }).then(function (d) {
+          if (d && isOk(d)) { debugLogs.value = []; api.toast.ok('调试日志已清理'); }
+        });
+      }
       function switchView(v) {
         view.value = v;
+        if (debugTimer) { clearInterval(debugTimer); debugTimer = null; }
         if (v === 'plugins') loadPlugins();
+        else if (v === 'debug') { loadDebug(); debugTimer = setInterval(function () { if (view.value === 'debug') loadDebug(); }, 3000); }
         else loadMenu();
       }
 
@@ -626,7 +680,7 @@
         selectCategory: selectCategory, categoryName: categoryName, selectTag: selectTag,
         search: search, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
         autoNext: autoNext, toggleAutoNext: toggleAutoNext,
-        openBusy: openBusy, openChannel: openChannel, openLogin: openLogin, loadMenu: loadMenu,
+        openBusy: openBusy, groupRefreshing: groupRefreshing, groupRefreshError: groupRefreshError, refreshGroup: refreshGroup, openChannel: openChannel, openLogin: openLogin, loadMenu: loadMenu,
         // 插件管理
         pluginsData: pluginsData, pluginsLoaded: pluginsLoaded, pluginsLoading: pluginsLoading, pluginsError: pluginsError,
         loadPlugins: loadPlugins, installedPlugins: installedPlugins, catalogRepos: catalogRepos,
@@ -645,7 +699,8 @@
         pickLocalZip: pickLocalZip, onLocalFileChange: onLocalFileChange,
         installLocalZip: installLocalZip, installLocalUrl: installLocalUrl,
         // 清除登录态
-        clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin
+        clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
+        debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug
       };
     },
     template:
@@ -661,6 +716,7 @@
       '  <div class="tv-seg tv-browser-seg">' +
       '    <button type="button" class="tv-seg-btn" :class="{ active: view === \'channels\' }" @click="switchView(\'channels\')"><tv-icon name="Menu" :size="18"/> 频道</button>' +
       '    <button type="button" class="tv-seg-btn" :class="{ active: view === \'plugins\' }" @click="switchView(\'plugins\')"><tv-icon name="Setting" :size="18"/> 插件管理</button>' +
+      '    <button type="button" class="tv-seg-btn" :class="{ active: view === \'debug\' }" @click="switchView(\'debug\')"><tv-icon name="Warning" :size="18"/> 调试</button>' +
       '  </div>' +
 
       // ---------- 频道视图
@@ -700,7 +756,8 @@
       '          </div>' +
       '          <div class="tv-browser-channels">' +
       '            <template v-if="activeGroup">' +
-      '              <div class="tv-browser-channels-head">{{ activeGroup.name }}<span class="tv-hint-text"> · {{ (activeGroup.vods || []).length }} 个频道</span></div>' +
+      '              <div class="tv-browser-channels-head">{{ activeGroup.name }}<span class="tv-hint-text"> · {{ (activeGroup.vods || []).length }} 个频道</span><button v-if="activeGroup.dynamic" type="button" class="tv-browser-refresh" :disabled="groupRefreshing" @click="refreshGroup(activeGroup, true)">{{ groupRefreshing ? "刷新中…" : "刷新" }}</button></div>' +
+              '              <div v-if="groupRefreshError" class="tv-browser-group-error">{{ groupRefreshError }}</div>' +
       '              <div v-if="(activeGroup.vods || []).length" class="tv-browser-grid">' +
       '                <div v-for="(v, i) in (activeGroup.vods || [])" :key="activeGroup.tag + \'-\' + i" class="tv-browser-chip">' +
       '                  <button type="button" class="tv-browser-btn" :title="v.url" :disabled="openBusy" @click="openChannel(v, activeGroup)">' +
@@ -719,7 +776,7 @@
       '  </template>' +
 
       // ---------- 插件管理视图
-      '  <template v-else>' +
+      '  <template v-else-if="view === \'plugins\'">' +
       '    <tv-card title="已安装插件" icon="Grid">' +
       '      <template #extra>' +
       '        <div class="tv-row tv-row-wrap tv-row-gap">' +
@@ -871,6 +928,24 @@
       '        </div>' +
       '      </tv-card>' +
       '    </template>' +
+      '  </template>' +
+
+      '  <template v-else-if="view === \'debug\'">' +
+      '    <tv-card title="调试日志" icon="Warning">' +
+      '      <div class="tv-row tv-row-gap tv-mb">' +
+      '        <el-button size="large" :loading="debugLoading" @click="loadDebug">刷新</el-button>' +
+      '        <el-button size="large" type="danger" plain @click="clearDebug">清空日志</el-button>' +
+      '      </div>' +
+      '      <div v-if="debugError" class="tv-hint-text">{{ debugError }}</div>' +
+      '      <div v-if="!debugLogs.length" class="tv-hint-text">暂无调试日志</div>' +
+      '      <div v-else class="tv-browser-debug-list">' +
+      '        <div v-for="l in debugLogs" :key="l.seq" class="tv-browser-debug-row">' +
+      '          <div class="tv-browser-debug-meta">{{ l.pluginId || \'-\' }} · {{ l.mode }} · {{ l.phase }} · {{ l.event }} · {{ l.code || \'ok\' }}</div>' +
+      '          <div class="tv-browser-debug-msg">{{ l.message }}</div>' +
+      '          <div v-if="l.stack" class="tv-browser-debug-stack">{{ l.stack }}</div>' +
+      '        </div>' +
+      '      </div>' +
+      '    </tv-card>' +
       '  </template>' +
       '</div>'
   });

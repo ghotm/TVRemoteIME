@@ -1,13 +1,22 @@
 {
   "id": "demo-generic",
-  "name": "示例：通用选择器",
-  "version": "1.0.0",
-  "apiVersion": 1,
-  "desc": "通用插件示例：用通用播放按钮/video 选择器实现部分能力，未声明的能力回退内核默认逻辑",
+  "name": "示例：通用页面控制",
+  "version": "2.0.0",
+  "desc": "展示统一 ctx 与页面工具：用 ctx.dom 控制播放/下一集，未声明的能力回退内核默认。",
+  "apiVersion": 2,
+  "minKernel": 2,
+  "script": "plugin.js",
   "capabilities": ["ok", "play", "pause", "seek", "next", "prev"],
   "categories": [{ "tag": "generic", "name": "通用示例" }],
-  "channels": [
-    { "name": "CCTV-1 综合（通用示例）", "url": "https://tv.cctv.com/live/cctv1/", "category": "generic" },
-    { "name": "CCTV-13 新闻（通用示例）", "url": "https://tv.cctv.com/live/cctv13/", "category": "generic" }
+  "groups": [
+    {
+      "id": "fixed",
+      "name": "固定频道",
+      "category": "generic",
+      "channels": [
+        { "name": "CCTV-1 综合（通用示例）", "url": "https://tv.cctv.com/live/cctv1/", "autoNextSelector": "" },
+        { "name": "CCTV-13 新闻（通用示例）", "url": "https://tv.cctv.com/live/cctv13/" }
+      ]
+    }
   ]
 }

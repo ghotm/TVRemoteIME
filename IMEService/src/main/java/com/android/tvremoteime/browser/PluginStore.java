@@ -9,52 +9,54 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.URL;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * 浏览器插件存储与生命周期管理（纯逻辑，不依赖 Android UI）。
- * 目录：filesDir/browser/
- *   plugins.json            唯一持久化状态 {version,repositories[],plugins[]}
- *   repositories/<id>.json  仓库清单快照
- *   plugins/<id>/           已安装插件 {plugin.json, main.js, assets/}
- *   userdata/<id>/          插件用户数据（更新不覆盖）
- *   plugin_update/<id>.tmp/ 安装临时目录
+ * QuickJS 插件存储层（manifest v2：categories + groups + 统一 ctx）。
+ * 仅负责磁盘状态（仓库快照、插件包、用户数据、动态/远程缓存）；运行时由 QuickJsRuntimeHost 处理。
  */
 public class PluginStore {
+
     private static final String TAG = "PluginStore";
     public static final String STATE_VERSION = "1";
     private static final String ID_PATTERN = "^[a-z0-9][a-z0-9._-]{0,63}$";
+    private static final String METHOD_PATTERN = "^[A-Za-z_][A-Za-z0-9_]{0,63}$";
+
+    public static final int KERNEL_API_VERSION = 2;
+    public static final int KERNEL_VERSION = 2;
+
     private static final long MAX_MANIFEST_BYTES = 2L * 1024 * 1024;
-    private static final long MAX_SCRIPT_BYTES = 8L * 1024 * 1024;
-    private static final long MAX_REPO_PLUGINS = 500;
-    private static final long MAX_CHANNELS = 3000;
-    private static final long MAX_CATEGORIES = 64;
+    private static final long MAX_MODULE_BYTES = 2L * 1024 * 1024;
+    private static final long MAX_TOTAL_JS_BYTES = 10L * 1024 * 1024;
+    private static final int MAX_MODULES = 100;
+    private static final int MAX_CATEGORIES = 64;
+    private static final int MAX_GROUPS = 64;
+    private static final int MAX_CHANNELS_PER_GROUP = 3000;
+    private static final int MAX_DOMAINS = 50;
+    private static final int MAX_REMOTE_MODULES = 50;
     private static final long MAX_ZIP_TOTAL = 20L * 1024 * 1024;
     private static final long MAX_ZIP_SINGLE = 5L * 1024 * 1024;
-    private static final long MAX_ZIP_ENTRIES = 500;
-    /** 内核支持的当前插件 API 版本（口径与设计文档 7.4 一致）。 */
-    public static final int KERNEL_API_VERSION = 1;
-    /** 内核程序版本（与 apiVersion 独立，随发布递增，用于 minKernel 约束）。 */
-    public static final int KERNEL_VERSION = 1;
-    private static final Set<String> CAPABILITIES = new HashSet<>(Arrays.asList(
-            "ok", "play", "pause", "togglePlay", "seek", "next", "prev",
-            "fullscreen", "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"));
+    private static final int MAX_ZIP_ENTRIES = 500;
+    private static final int MAX_REPO_PLUGINS = 500;
+
+    private static final Set<String> CAPABILITIES = new HashSet<>(java.util.Arrays.asList(
+            "ok", "play", "pause", "togglePlay", "seek", "next", "prev", "fullscreen",
+            "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"));
+    private static final Set<String> CATALOG_EFFECTS = new HashSet<>(java.util.Arrays.asList(
+            "navigate", "click", "videoControl", "episodes", "qualities"));
 
     private static final Object GLOBAL_LOCK = new Object();
 
@@ -63,56 +65,52 @@ public class PluginStore {
     private final File pluginsDir;
     private final File reposDir;
     private final File userdataDir;
+    private final File cacheDir;
     private final File updateDir;
     private final File stateFile;
 
     public PluginStore(Context context) {
-        this.context = context.getApplicationContext();
-        this.baseDir = new File(this.context.getFilesDir(), "browser");
+        Context app = context.getApplicationContext();
+        this.context = app;
+        this.baseDir = new File(app.getFilesDir(), "browser");
         this.pluginsDir = new File(baseDir, "plugins");
         this.reposDir = new File(baseDir, "repositories");
         this.userdataDir = new File(baseDir, "userdata");
+        this.cacheDir = new File(baseDir, "cache");
         this.updateDir = new File(baseDir, "plugin_update");
         this.stateFile = new File(baseDir, "plugins.json");
         ensureDirs();
-        synchronized (GLOBAL_LOCK) {
-            recoverIncompleteInstall();
-            loadState();
+        recoverIncompleteInstall();
+    }
+
+    // ------------------------------------------------------------ 通用工具
+
+    private void ensureDirs() {
+        for (File f : new File[]{baseDir, pluginsDir, reposDir, userdataDir, cacheDir, updateDir}) {
+            if (!f.exists()) f.mkdirs();
         }
     }
 
-    private void ensureDirs() {
-        baseDir.mkdirs();
-        pluginsDir.mkdirs();
-        reposDir.mkdirs();
-        userdataDir.mkdirs();
-        updateDir.mkdirs();
-    }
-
-    // ------------------------------------------------------------ 基础工具
-
     private static String readFile(File f) throws IOException {
-        try (FileInputStream in = new FileInputStream(f)) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        FileInputStream in = new FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
             return new String(bos.toByteArray(), "UTF-8");
+        } finally {
+            try { in.close(); } catch (IOException ignored) { }
         }
     }
 
     private static void atomicWrite(File target, byte[] data) throws IOException {
-        File parent = target.getParentFile();
-        if (parent != null) parent.mkdirs();
-        File tmp = new File(parent, target.getName() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(data);
-            out.flush();
-        }
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        FileOutputStream out = new FileOutputStream(tmp);
+        try { out.write(data); out.flush(); } finally { try { out.close(); } catch (IOException ignored) { } }
         if (!tmp.renameTo(target)) {
-            // 某些文件系统 rename 覆盖失败：先删旧文件再重试
-            if (target.exists() && target.delete() && tmp.renameTo(target)) return;
-            throw new IOException("无法写入文件 " + target.getName());
+            if (!target.delete()) throw new IOException("无法覆盖文件：" + target.getName());
+            if (!tmp.renameTo(target)) throw new IOException("无法写入文件：" + target.getName());
         }
     }
 
@@ -127,41 +125,44 @@ public class PluginStore {
 
     private static void copyLimited(InputStream in, File out, long maxBytes) throws IOException {
         File parent = out.getParentFile();
-        if (parent != null) parent.mkdirs();
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        long total = 0;
-        while ((n = in.read(buf)) > 0) {
-            total += n;
-            if (total > maxBytes) throw new IOException("文件过大");
-            bos.write(buf, 0, n);
-        }
-        try (FileOutputStream fos = new FileOutputStream(out)) {
-            fos.write(bos.toByteArray());
-            fos.flush();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        FileOutputStream fos = new FileOutputStream(out);
+        try {
+            byte[] buf = new byte[8192];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes) throw new IOException("文件超过大小上限");
+                fos.write(buf, 0, n);
+            }
+        } finally {
+            try { fos.close(); } catch (IOException ignored) { }
         }
     }
 
     private static String resolveUrl(String base, String rel) throws IOException {
-        if (rel == null) return null;
-        String r = rel.trim();
-        if (r.isEmpty()) return null;
+        String b = base == null ? "" : base.trim();
+        String r = rel == null ? "" : rel.trim();
+        if (r.isEmpty()) throw new IOException("空地址");
         if (r.startsWith("http://") || r.startsWith("https://")) return r;
-        return new URL(new URL(base), r).toString();
+        if (b.isEmpty()) throw new IOException("缺少基础地址");
+        try {
+            java.net.URL bu = new java.net.URL(b);
+            return new java.net.URL(bu, r).toString();
+        } catch (Exception e) {
+            throw new IOException("地址解析失败：" + r);
+        }
     }
 
     private static void validateHttpUrl(String url) throws IOException {
-        if (url == null) throw new IOException("地址为空");
-        String u = url.trim();
-        if (!u.startsWith("http://") && !u.startsWith("https://")) {
-            throw new IOException("仅支持 http/https 地址");
-        }
+        String u = url == null ? "" : url.trim();
+        if (!(u.startsWith("http://") || u.startsWith("https://"))) throw new IOException("仅支持 http/https");
         try {
-            URL parsed = new URL(u);
-            if (parsed.getHost() == null || parsed.getHost().isEmpty()) throw new IOException("地址无效");
+            java.net.URL parsed = new java.net.URL(u);
+            if (parsed.getHost() == null || parsed.getHost().isEmpty()) throw new IOException("地址缺少主机名");
         } catch (Exception e) {
-            throw new IOException("地址无效：" + url);
+            throw new IOException("地址无效：" + u);
         }
     }
 
@@ -169,63 +170,59 @@ public class PluginStore {
         return id != null && id.matches(ID_PATTERN);
     }
 
-    // ------------------------------------------------------------ plugins.json 状态
-
     private JSONObject loadState() {
-        ensureDirs();
-        if (!stateFile.exists()) {
-            JSONObject fresh = new JSONObject();
-            try {
-                fresh.put("version", STATE_VERSION);
-                fresh.put("repositories", new JSONArray());
-                fresh.put("plugins", new JSONArray());
-            } catch (JSONException ignored) { }
-            try { atomicWrite(stateFile, fresh.toString().getBytes("UTF-8")); } catch (IOException ignored) { }
-            return fresh;
-        }
+        if (!stateFile.exists()) return freshState();
         try {
             JSONObject o = new JSONObject(readFile(stateFile));
             if (!o.has("repositories")) o.put("repositories", new JSONArray());
             if (!o.has("plugins")) o.put("plugins", new JSONArray());
-            if (!o.has("version")) o.put("version", STATE_VERSION);
             return o;
         } catch (Exception e) {
-            Log.e(TAG, "读取 plugins.json 失败，使用空状态", e);
-            JSONObject fresh = new JSONObject();
-            try {
-                fresh.put("version", STATE_VERSION);
-                fresh.put("repositories", new JSONArray());
-                fresh.put("plugins", new JSONArray());
-            } catch (JSONException ignored) { }
-            return fresh;
+            return freshState();
         }
+    }
+
+    private JSONObject freshState() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("version", STATE_VERSION);
+            o.put("repositories", new JSONArray());
+            o.put("plugins", new JSONArray());
+        } catch (JSONException ignored) { }
+        return o;
     }
 
     private void saveState(JSONObject state) throws IOException {
-        try {
-            atomicWrite(stateFile, state.toString().getBytes("UTF-8"));
-        } catch (IOException e) {
-            throw e;
-        }
+        atomicWrite(stateFile, state.toString().getBytes("UTF-8"));
     }
 
-    /** 启动恢复：plugin_update/<id>.tmp 清理；plugins/<id>.bak 回滚或删除。 */
     private void recoverIncompleteInstall() {
-        File[] tmps = updateDir.listFiles();
-        if (tmps != null) {
-            for (File f : tmps) deleteRecursive(f);
+        File[] files = updateDir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String n = f.getName();
+                if (n.endsWith(".bak")) continue;
+                String id = n.endsWith(".tmp") ? n.substring(0, n.length() - 4) : n;
+                if (id.isEmpty() || !isValidId(id)) { deleteRecursive(f); continue; }
+                File target = new File(pluginsDir, id);
+                File bak = new File(pluginsDir, id + ".bak");
+                if (bak.exists() && !target.exists()) {
+                    if (!bak.renameTo(target)) deleteRecursive(bak);
+                } else if (bak.exists()) {
+                    deleteRecursive(bak);
+                }
+            }
         }
-        File[] dirs = pluginsDir.listFiles();
-        if (dirs != null) {
-            for (File f : dirs) {
-                if (f.getName().endsWith(".bak")) {
-                    String id = f.getName().substring(0, f.getName().length() - 4);
-                    File target = new File(pluginsDir, id);
-                    if (!target.exists()) {
-                        f.renameTo(target);
-                    } else {
-                        deleteRecursive(f);
-                    }
+        File[] pluginDirs = pluginsDir.listFiles();
+        if (pluginDirs != null) {
+            for (File d : pluginDirs) {
+                if (!d.isDirectory()) continue;
+                String n = d.getName();
+                if (n.endsWith(".bak")) {
+                    File target = new File(pluginsDir, n.substring(0, n.length() - 4));
+                    if (target.exists()) deleteRecursive(d);
+                } else if (n.endsWith(".tmp")) {
+                    deleteRecursive(d);
                 }
             }
         }
@@ -262,77 +259,81 @@ public class PluginStore {
     public File getPluginDir(String id) { return new File(pluginsDir, id); }
     public File getManifestFile(String id) { return new File(getPluginDir(id), "plugin.json"); }
     public File getUserdataDir(String id) { return new File(userdataDir, id); }
+    public File getCacheDir(String id) { return new File(cacheDir, id); }
+    public File getRemoteCacheDir(String id) { return new File(getCacheDir(id), "remote-modules"); }
+    public File getStorageFile(String id) { return new File(getUserdataDir(id), "storage.json"); }
+
+    /** 插件包内相对路径对应的文件（要求规范化后必须在插件根目录内）。 */
+    public File getPluginFile(String id, String relPath) {
+        String rel = sanitizePluginPath(relPath);
+        if (rel == null) return null;
+        return new File(getPluginDir(id), rel);
+    }
+
+    private static String sanitizePluginPath(String rel) {
+        if (rel == null) return null;
+        String s = rel.replace('\\', '/').trim();
+        while (s.startsWith("/")) s = s.substring(1);
+        if (s.isEmpty()) return null;
+        List<String> parts = new ArrayList<>();
+        for (String seg : s.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) return null;
+            parts.add(seg);
+        }
+        if (parts.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) sb.append('/');
+            sb.append(parts.get(i));
+        }
+        return sb.toString();
+    }
 
     // ------------------------------------------------------------ 仓库管理
 
-    /** 校验并规范化仓库清单 JSON（返回副本，包含 _baseUrl）。 */
     private JSONObject parseRepoManifest(String body, String baseUrl) throws IOException {
         JSONObject m;
-        try {
-            m = new JSONObject(body);
-        } catch (Exception e) {
-            throw new IOException("仓库清单不是合法 JSON");
-        }
-        String name = m.optString("name", "").trim();
-        if (name.isEmpty()) name = "未命名仓库";
+        try { m = new JSONObject(body); } catch (Exception e) { throw new IOException("仓库清单不是合法 JSON"); }
         JSONArray plugins = m.optJSONArray("plugins");
         if (plugins == null) throw new IOException("仓库清单缺少 plugins 数组");
         JSONArray cleanPlugins = new JSONArray();
-        int limit = Math.min(plugins.length(), (int) MAX_REPO_PLUGINS);
+        int limit = Math.min(plugins.length(), MAX_REPO_PLUGINS);
         for (int i = 0; i < limit; i++) {
             JSONObject p = plugins.optJSONObject(i);
             if (p == null) continue;
             String id = p.optString("id", "");
             if (!isValidId(id)) continue;
-            String pn = p.optString("name", id).trim();
-            String pv = p.optString("version", "0.0.0").trim();
             JSONObject item = new JSONObject();
             try {
                 item.put("id", id);
-                item.put("name", pn);
-                item.put("version", pv);
+                item.put("name", p.optString("name", id).trim());
+                item.put("version", p.optString("version", "0.0.0").trim());
                 item.put("desc", p.optString("desc", ""));
                 String icon = p.optString("icon", "");
                 if (icon.startsWith("https://")) item.put("icon", icon);
                 item.put("manifest", p.optString("manifest", ""));
-                item.put("script", p.optString("script", ""));
-                if (p.has("assets")) item.put("assets", p.optJSONArray("assets"));
+                item.put("files", p.optJSONArray("files") != null ? p.optJSONArray("files") : new JSONArray());
             } catch (JSONException ignored) { }
             cleanPlugins.put(item);
         }
         JSONObject out;
+        try { out = new JSONObject(m.toString()); } catch (JSONException e) { throw new IOException("仓库清单 JSON 解析失败"); }
         try {
-            out = new JSONObject(m.toString());
-        } catch (JSONException e) {
-            throw new IOException("仓库清单 JSON 解析失败: " + e.getMessage());
-        }
-        try {
-            out.put("name", name);
+            String name = m.optString("name", "").trim();
+            out.put("name", name.isEmpty() ? "未命名仓库" : name);
             out.put("plugins", cleanPlugins);
             out.put("_baseUrl", baseUrl);
         } catch (JSONException e) {
-            throw new IOException("仓库清单格式错误: " + e.getMessage());
+            throw new IOException("仓库清单格式错误");
         }
         return out;
     }
 
-    /** 解析后的仓库清单中取出某个插件条目（manifest/script 相对路径）。 */
-    private JSONObject findRepoEntry(JSONObject repo, String pluginId) {
-        try {
-            JSONArray ps = repo.optJSONArray("plugins");
-            if (ps == null) return null;
-            for (int i = 0; i < ps.length(); i++) {
-                JSONObject p = ps.optJSONObject(i);
-                if (p != null && pluginId.equals(p.optString("id", ""))) return p;
-            }
-        } catch (Exception ignored) { }
-        return null;
-    }
-
-    private String fetchText(String url) throws IOException {
-        HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, null, 8000, 8000, MAX_MANIFEST_BYTES);
-        if (f.status < 200 || f.status >= 300) throw new IOException("HTTP " + f.status + "：" + url);
-        return new String(f.data, f.charset != null ? f.charset : "UTF-8");
+    private HttpFetcher.Fetched fetchBytes(String url, long maxBytes) throws IOException {
+        HttpFetcher.Fetched f = HttpFetcher.fetchBytes(url, null, 10000, 15000, maxBytes);
+        requireOkStatus(f, "下载");
+        return f;
     }
 
     private static void requireOkStatus(HttpFetcher.Fetched f, String what) throws IOException {
@@ -340,12 +341,10 @@ public class PluginStore {
         if (f.status < 200 || f.status >= 300) throw new IOException(what + "失败（HTTP " + f.status + "）");
     }
 
-    /** 添加仓库：拉取仓库清单并保存快照。 */
     public JSONObject addRepository(String url, String customName) throws IOException {
         String u = url == null ? "" : url.trim();
         validateHttpUrl(u);
-        String body = fetchText(u);
-        JSONObject manifest = parseRepoManifest(body, u);
+        JSONObject manifest = parseRepoManifest(new String(fetchBytes(u, MAX_MANIFEST_BYTES).data, "UTF-8"), u);
         if (customName != null && !customName.trim().isEmpty()) {
             try { manifest.put("name", customName.trim()); } catch (JSONException ignored) { }
         }
@@ -354,9 +353,9 @@ public class PluginStore {
             JSONArray repos = state.optJSONArray("repositories");
             String repoId = "r" + Integer.toHexString(u.hashCode());
             JSONObject repo = findRepo(state, repoId);
-            if (repo == null) {
-                repo = new JSONObject();
-                try {
+            try {
+                if (repo == null) {
+                    repo = new JSONObject();
                     repo.put("id", repoId);
                     repo.put("name", manifest.optString("name", "仓库"));
                     repo.put("url", u);
@@ -364,23 +363,15 @@ public class PluginStore {
                     repo.put("lastFetchedAt", System.currentTimeMillis());
                     repo.put("lastError", "");
                     repos.put(repo);
-                } catch (JSONException e) {
-                    throw new IOException("保存仓库失败");
-                }
-            } else {
-                try {
+                } else {
                     repo.put("name", manifest.optString("name", repo.optString("name", "仓库")));
                     repo.put("url", u);
                     repo.put("lastFetchedAt", System.currentTimeMillis());
                     repo.put("lastError", "");
-                } catch (JSONException ignored) { }
-            }
-            try {
-                atomicWrite(new File(reposDir, repoId + ".json"), manifest.toString().getBytes("UTF-8"));
-                saveState(state);
-            } catch (IOException e) {
-                throw e;
-            }
+                }
+            } catch (JSONException ignored) { }
+            atomicWrite(new File(reposDir, repoId + ".json"), manifest.toString().getBytes("UTF-8"));
+            saveState(state);
             return repo;
         }
     }
@@ -420,8 +411,7 @@ public class PluginStore {
             url = repo.optString("url", "");
         }
         try {
-            String body = fetchText(url);
-            JSONObject manifest = parseRepoManifest(body, url);
+            JSONObject manifest = parseRepoManifest(new String(fetchBytes(url, MAX_MANIFEST_BYTES).data, "UTF-8"), url);
             synchronized (GLOBAL_LOCK) {
                 JSONObject state = loadState();
                 JSONObject repo = findRepo(state, repoId);
@@ -441,8 +431,8 @@ public class PluginStore {
                 JSONObject state = loadState();
                 JSONObject repo = findRepo(state, repoId);
                 if (repo != null) {
-                    try { repo.put("lastError", e.getMessage() == null ? "刷新失败" : e.getMessage()); } catch (JSONException ignored) { }
-                    try { saveState(state); } catch (IOException ignored) { }
+                    try { repo.put("lastError", e.getMessage() == null ? "刷新失败" : e.getMessage()); saveState(state); }
+                    catch (IOException | JSONException ignored) { }
                 }
             }
             throw e;
@@ -455,7 +445,6 @@ public class PluginStore {
         try { return new JSONObject(readFile(f)); } catch (Exception e) { return null; }
     }
 
-    /** 所有仓库目录（含已安装状态与可更新标记）。 */
     public JSONArray getCatalog() {
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
@@ -498,20 +487,18 @@ public class PluginStore {
         }
     }
 
-    // ------------------------------------------------------------ 插件清单校验
+    // ------------------------------------------------------------ 清单 v2 校验
 
-    /** apiVersion 是否被当前内核支持（当前版本 + N-1）。 */
     public static boolean isApiCompatible(int apiVersion) {
-        return apiVersion >= Math.max(1, KERNEL_API_VERSION - 1) && apiVersion <= KERNEL_API_VERSION;
+        return apiVersion == KERNEL_API_VERSION;
     }
 
-    /** 更新/安装后写入版本元数据；minUserdataVersion 变化且已有用户数据时标记需提示重置。 */
     private void applyManifestMeta(JSONObject stateEntry, JSONObject manifest, String id, boolean isUpdate) {
         try {
             String newMin = manifest.optString("minUserdataVersion", "");
             if (isUpdate) {
                 String oldMin = stateEntry.optString("minUserdataVersion", "");
-                if (!newMin.isEmpty() && !newMin.equals(oldMin) && getUserdataDir(id).exists()) {
+                if (!newMin.isEmpty() && compareVersions(newMin, oldMin) > 0 && getUserdataDir(id).exists()) {
                     stateEntry.put("userDataOutdated", true);
                 }
             }
@@ -519,13 +506,10 @@ public class PluginStore {
         } catch (JSONException ignored) { }
     }
 
-    private static String sha256Hex(File f) {
-        try (InputStream in = new FileInputStream(f)) {
+    private static String sha256Hex(byte[] data) {
+        try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            byte[] d = md.digest();
+            byte[] d = md.digest(data);
             StringBuilder sb = new StringBuilder();
             for (byte b : d) sb.append(String.format("%02x", b & 0xff));
             return sb.toString();
@@ -534,94 +518,218 @@ public class PluginStore {
         }
     }
 
+    private static boolean validSelector(String s) {
+        if (s == null) return true;
+        if (s.length() > 256) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\'' || c == '\\' || c == '<' || c == '>' || c == '\r' || c == '\n') return false;
+        }
+        return true;
+    }
+
     private JSONObject validateManifest(JSONObject m, String expectedId) throws IOException {
         if (m == null) throw new IOException("插件清单为空");
         String id = m.optString("id", "");
         if (!isValidId(id)) throw new IOException("插件 id 不合法");
-        if (expectedId != null && !expectedId.equals(id)) throw new IOException("插件清单 id 与目录/条目不一致");
+        if (expectedId != null && !expectedId.equals(id)) throw new IOException("插件清单 id 不一致");
         String name = m.optString("name", "").trim();
         if (name.isEmpty() || name.length() > 80) throw new IOException("插件名称无效");
         String version = m.optString("version", "").trim();
         if (version.isEmpty() || version.length() > 32) throw new IOException("插件版本无效");
-        int apiVersion = m.optInt("apiVersion", 1);
-        if (apiVersion < 1 || apiVersion > 1000) throw new IOException("apiVersion 无效");
+        int apiVersion = m.optInt("apiVersion", KERNEL_API_VERSION);
+        if (apiVersion != KERNEL_API_VERSION) throw new IOException("apiVersion 不兼容（需要 " + KERNEL_API_VERSION + "）");
         int minKernel = m.optInt("minKernel", 0);
-        if (minKernel < 0 || minKernel > 1000) throw new IOException("minKernel 无效");
+        if (minKernel < 0 || minKernel > 1000 || minKernel > KERNEL_VERSION) throw new IOException("minKernel 无效或过高");
         String minUserdataVersion = m.optString("minUserdataVersion", "");
         if (minUserdataVersion.length() > 32) throw new IOException("minUserdataVersion 过长");
-        JSONArray cats = m.optJSONArray("categories");
-        if (cats != null) {
-            if (cats.length() > MAX_CATEGORIES) throw new IOException("分类过多");
-            for (int i = 0; i < cats.length(); i++) {
-                JSONObject c = cats.optJSONObject(i);
-                if (c == null) throw new IOException("分类格式错误");
-                String tag = c.optString("tag", "");
-                String cn = c.optString("name", "");
-                if (tag.isEmpty() || tag.length() > 64 || cn.length() > 80) throw new IOException("分类信息无效");
-            }
-        }
-        JSONArray channels = m.optJSONArray("channels");
-        if (channels == null) throw new IOException("插件清单缺少 channels");
-        if (channels.length() > MAX_CHANNELS) throw new IOException("频道数量超过上限");
-        for (int i = 0; i < channels.length(); i++) {
-            JSONObject ch = channels.optJSONObject(i);
-            if (ch == null) throw new IOException("频道格式错误");
-            String cn = ch.optString("name", "").trim();
-            String cu = ch.optString("url", "").trim();
-            if (cn.isEmpty() || cn.length() > 120) throw new IOException("频道名称无效");
-            try { validateHttpUrl(cu); } catch (IOException e) { throw new IOException("频道地址无效：" + cu); }
-            JSONObject opts = ch.optJSONObject("options");
-            if (opts != null) {
-                String login = opts.optString("loginUrl", "");
-                if (!login.isEmpty()) validateHttpUrl(login);
-                String sel = opts.optString("autoNextSelector", "");
-                if (sel.length() > 256) throw new IOException("autoNextSelector 过长");
-            }
-        }
+
         JSONArray caps = m.optJSONArray("capabilities");
+        Set<String> capSet = new HashSet<>();
         if (caps != null) {
             for (int i = 0; i < caps.length(); i++) {
                 String c = caps.optString(i, "");
                 if (!CAPABILITIES.contains(c)) throw new IOException("未知能力：" + c);
+                capSet.add(c);
             }
         }
+        JSONArray methods = m.optJSONArray("methods");
+        Set<String> methodSet = new HashSet<>();
+        if (methods != null) {
+            for (int i = 0; i < methods.length(); i++) {
+                String s = methods.optString(i, "");
+                if (!s.matches(METHOD_PATTERN)) throw new IOException("目录方法名无效：" + s);
+                if (!methodSet.add(s)) throw new IOException("目录方法名重复：" + s);
+            }
+        }
+        Set<String> intersection = new HashSet<>(capSet);
+        intersection.retainAll(methodSet);
+        if (!intersection.isEmpty()) throw new IOException("能力与目录方法重名：" + intersection);
+
+        String script = m.optString("script", "plugin.js");
+        String safeScript = sanitizePluginPath(script);
+        if (safeScript == null || !(safeScript.endsWith(".js") || safeScript.endsWith(".mjs"))) {
+            throw new IOException("入口脚本路径无效：" + script);
+        }
+        boolean needScript = !capSet.isEmpty() || !methodSet.isEmpty();
+        if (needScript && safeScript == null) throw new IOException("声明能力/方法时必须提供入口脚本");
+
         JSONArray domains = m.optJSONArray("domains");
-        if (domains != null && domains.length() > 50) throw new IOException("domains 过多");
+        if (domains != null) {
+            if (domains.length() > MAX_DOMAINS) throw new IOException("domains 过多");
+            for (int i = 0; i < domains.length(); i++) {
+                String d = domains.optString(i, "").trim().toLowerCase(java.util.Locale.ROOT);
+                if (d.isEmpty() || d.contains("/") || d.startsWith(".")) throw new IOException("domains 域名无效");
+            }
+        }
+        JSONArray remoteModules = m.optJSONArray("remoteModules");
+        if (remoteModules != null) {
+            if (remoteModules.length() > MAX_REMOTE_MODULES) throw new IOException("remoteModules 过多");
+            Set<String> urls = new HashSet<>();
+            for (int i = 0; i < remoteModules.length(); i++) {
+                JSONObject rm = remoteModules.optJSONObject(i);
+                if (rm == null) throw new IOException("remoteModules 格式错误");
+                String u = rm.optString("url", "").trim();
+                if (!u.startsWith("https://") || u.length() > 2048 || u.contains("#") || u.contains("@")) {
+                    throw new IOException("远程模块地址无效：" + u);
+                }
+                String normalized = normalizeRemoteUrl(u);
+                if (!urls.add(normalized)) throw new IOException("远程模块地址重复：" + u);
+                String sha = rm.optString("sha256", "");
+                if (!sha.isEmpty() && !sha.matches("[0-9a-fA-F]{64}")) throw new IOException("远程模块 sha256 无效");
+            }
+        }
+        int remoteCacheTtl = m.optInt("remoteCacheTtlSec", 86400);
+        if (remoteCacheTtl < 0 || remoteCacheTtl > 2592000) throw new IOException("remoteCacheTtlSec 无效");
+        JSONArray effects = m.optJSONArray("catalogEffects");
+        if (effects != null) {
+            if (effects.length() > 5) throw new IOException("catalogEffects 过多");
+            for (int i = 0; i < effects.length(); i++) {
+                if (!CATALOG_EFFECTS.contains(effects.optString(i, ""))) throw new IOException("catalogEffects 取值无效");
+            }
+        }
+        JSONArray cats = m.optJSONArray("categories");
+        if (cats != null && cats.length() > MAX_CATEGORIES) throw new IOException("分类过多");
+
+        JSONArray groups = m.optJSONArray("groups");
+        if (groups == null || groups.length() == 0) throw new IOException("插件清单缺少 groups");
+        if (groups.length() > MAX_GROUPS) throw new IOException("分组过多");
+        int totalChannels = 0;
+        Set<String> groupIds = new HashSet<>();
+        Set<String> usedMethods = new HashSet<>();
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject g = groups.optJSONObject(i);
+            if (g == null) throw new IOException("分组格式错误");
+            String gid = g.optString("id", "");
+            if (!gid.matches(ID_PATTERN) || !groupIds.add(gid)) throw new IOException("分组 id 无效或重复：" + gid);
+            String gname = g.optString("name", "").trim();
+            if (gname.isEmpty() || gname.length() > 80) throw new IOException("分组名称无效");
+            int ttl = g.optInt("ttlSec", 300);
+            if (ttl < 0 || ttl > 86400) throw new IOException("ttlSec 无效");
+            boolean hasStatic = g.optJSONArray("channels") != null;
+            JSONObject provider = g.optJSONObject("provider");
+            if (hasStatic == (provider != null)) throw new IOException("分组必须且只能二选一：channels 或 provider");
+            if (hasStatic) {
+                JSONArray chs = g.optJSONArray("channels");
+                if (chs.length() > MAX_CHANNELS_PER_GROUP) throw new IOException("单分组频道过多");
+                totalChannels += chs.length();
+                Set<String> urls = new HashSet<>();
+                for (int j = 0; j < chs.length(); j++) {
+                    JSONObject ch = chs.optJSONObject(j);
+                    if (ch == null) throw new IOException("频道格式错误");
+                    String cn = ch.optString("name", "").trim();
+                    String cu = ch.optString("url", "").trim();
+                    if (cn.isEmpty() || cn.length() > 120) throw new IOException("频道名称无效");
+                    try { validateHttpUrl(cu); } catch (IOException e) { throw new IOException("频道地址无效：" + cu); }
+                    if (!urls.add(cu.toLowerCase(java.util.Locale.ROOT))) throw new IOException("同分组频道地址重复：" + cu);
+                    String login = ch.optString("loginUrl", "");
+                    if (!login.isEmpty()) validateHttpUrl(login);
+                    String sel = ch.optString("autoNextSelector", "");
+                    if (!validSelector(sel)) throw new IOException("autoNextSelector 非法");
+                    if (ch.optString("site", "").length() > 64) throw new IOException("site 过长");
+                }
+            } else {
+                String method = provider.optString("method", "");
+                if (!methodSet.contains(method)) throw new IOException("provider.method 未在 methods 中声明：" + method);
+                if (!usedMethods.add(method)) throw new IOException("同一 method 被多个动态分组使用：" + method);
+                if (provider.has("params")) {
+                    Object p = provider.opt("params");
+                    if (p != null && p.toString().length() > 8 * 1024) throw new IOException("provider.params 过大");
+                }
+            }
+        }
+        if (totalChannels > MAX_CHANNELS_PER_GROUP) throw new IOException("全插件频道数量超过上限");
+        JSONArray files = m.optJSONArray("files");
+        if (files != null) {
+            if (files.length() > 200) throw new IOException("files 过多");
+            boolean hasScript = false;
+            for (int i = 0; i < files.length(); i++) {
+                String f = files.optString(i, "");
+                String safe = sanitizePluginPath(f);
+                if (safe == null) throw new IOException("files 路径无效：" + f);
+                if (safe.equals(safeScript)) hasScript = true;
+            }
+            if (needScript && !hasScript) throw new IOException("files 必须包含入口脚本");
+        }
         return m;
     }
 
-    private JSONObject readManifestFile(File dir) throws IOException {
-        File f = new File(dir, "plugin.json");
-        if (!f.exists()) throw new IOException("缺少 plugin.json");
-        if (f.length() > MAX_MANIFEST_BYTES) throw new IOException("plugin.json 过大");
+    public static String normalizeRemoteUrl(String url) throws IOException {
+        String u = url == null ? "" : url.trim();
+        if (!u.startsWith("https://")) throw new IOException("仅支持 https 远程模块");
         try {
-            return new JSONObject(readFile(f));
+            java.net.URL parsed = new java.net.URL(u);
+            String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(java.util.Locale.ROOT);
+            if (host.isEmpty()) throw new IOException("远程模块缺少主机名");
+            String path = parsed.getPath() == null || parsed.getPath().isEmpty() ? "/" : parsed.getPath();
+            if (!path.endsWith(".js") && !path.endsWith(".mjs")) throw new IOException("远程模块必须是 .js/.mjs");
+            int port = parsed.getPort();
+            String portPart = (port == -1 || port == 443) ? "" : ":" + port;
+            String query = parsed.getQuery() == null || parsed.getQuery().isEmpty() ? "" : "?" + parsed.getQuery();
+            return "https://" + host + portPart + path + query;
+        } catch (IOException e) {
+            throw e;
         } catch (Exception e) {
-            throw new IOException("plugin.json 不是合法 JSON");
+            throw new IOException("远程模块地址无效");
         }
     }
 
-    private void writeBundle(File targetDir, JSONObject manifest, byte[] script, JSONObject assets,
-                             String repositoryId, String sourceUrl, boolean keepEnabled) throws IOException {
+    private static String[] parseVersionParts(String v) {
+        String[] raw = (v == null ? "" : v).trim().split("[^0-9]+");
+        List<String> out = new ArrayList<>();
+        for (String s : raw) { if (s != null && !s.isEmpty()) out.add(s); }
+        return out.toArray(new String[0]);
+    }
+
+    public static int compareVersions(String a, String b) {
+        String[] pa = parseVersionParts(a);
+        String[] pb = parseVersionParts(b);
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            long va = 0, vb = 0;
+            try { if (i < pa.length && !pa[i].isEmpty()) va = Long.parseLong(pa[i]); } catch (Exception ignored) { }
+            try { if (i < pb.length && !pb[i].isEmpty()) vb = Long.parseLong(pb[i]); } catch (Exception ignored) { }
+            if (va != vb) return va > vb ? 1 : -1;
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------ 安装 / 更新 / 卸载
+
+    private void writeBundle(File targetDir, JSONObject manifest, LinkedHashMap<String, byte[]> files) throws IOException {
         String id = manifest.optString("id", "");
-        File tmp = new File(updateDir, id + ".tmp");
+        File tmp = new File(updateDir, id + "_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 100000) + ".tmp");
         deleteRecursive(tmp);
         if (!tmp.mkdirs()) throw new IOException("无法创建临时目录");
         try {
             atomicWrite(new File(tmp, "plugin.json"), manifest.toString().getBytes("UTF-8"));
-            atomicWrite(new File(tmp, "main.js"), script != null ? script : new byte[0]);
-            if (assets != null) {
-                java.util.Iterator<String> it = assets.keys();
-                while (it.hasNext()) {
-                    String rel = it.next();
-                    String safe = sanitizeAssetPath(rel);
-                    if (safe == null) continue;
-                    File out = new File(new File(tmp, "assets"), safe);
-                    atomicWrite(out, assets.optString(rel, "").getBytes("UTF-8"));
-                }
+            for (java.util.Map.Entry<String, byte[]> e : files.entrySet()) {
+                String rel = sanitizePluginPath(e.getKey());
+                if (rel == null) throw new IOException("插件文件路径非法：" + e.getKey());
+                atomicWrite(new File(tmp, rel), e.getValue());
             }
-            File target = new File(pluginsDir, id);
             File bak = new File(pluginsDir, id + ".bak");
+            File target = new File(pluginsDir, id);
             deleteRecursive(bak);
             if (target.exists()) {
                 if (!target.renameTo(bak)) throw new IOException("备份旧插件失败");
@@ -636,34 +744,116 @@ public class PluginStore {
         }
     }
 
-    private static String sanitizeAssetPath(String rel) {
-        if (rel == null) return null;
-        String s = rel.replace('\\', '/');
-        while (s.startsWith("/")) s = s.substring(1);
-        if (s.isEmpty()) return null;
-        List<String> parts = new ArrayList<>();
-        for (String seg : s.split("/")) {
-            if (seg.isEmpty() || ".".equals(seg)) continue;
-            if ("..".equals(seg)) return null;
-            parts.add(seg);
+    private LinkedHashMap<String, byte[]> downloadPluginFiles(JSONObject manifest, String baseUrl) throws IOException {
+        String id = manifest.optString("id", "");
+        String script = manifest.optString("script", "plugin.js");
+        LinkedHashMap<String, byte[]> out = new LinkedHashMap<>();
+        JSONArray files = manifest.optJSONArray("files");
+        List<String> rels = new ArrayList<>();
+        if (files != null) {
+            for (int i = 0; i < files.length(); i++) {
+                String p = files.optString(i, "");
+                if (!p.isEmpty() && !rels.contains(p)) rels.add(p);
+            }
+        } else {
+            rels.add(script);
         }
-        if (parts.isEmpty()) return null;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.size(); i++) {
-            if (i > 0) sb.append('/');
-            sb.append(parts.get(i));
+        if (!rels.contains(script)) rels.add(0, script);
+        long totalJs = 0;
+        for (String rel : rels) {
+            String safe = sanitizePluginPath(rel);
+            if (safe == null) throw new IOException("插件文件路径非法：" + rel);
+            String url = resolveUrl(baseUrl, rel);
+            HttpFetcher.Fetched f = fetchBytes(url, MAX_MODULE_BYTES);
+            if (safe.endsWith(".js") || safe.endsWith(".mjs")) {
+                totalJs += f.data.length;
+                if (totalJs > MAX_TOTAL_JS_BYTES) throw new IOException("插件 JS 总量超过上限");
+            }
+            out.put(safe, f.data);
         }
-        return sb.toString();
+        return out;
     }
 
-    // ------------------------------------------------------------ 安装/更新/卸载
+    private JSONObject finishInstall(JSONObject manifest, LinkedHashMap<String, byte[]> files,
+                                     String repositoryId, String sourceUrl, boolean switchSource) throws IOException {
+        String id = manifest.optString("id", "");
+        synchronized (GLOBAL_LOCK) {
+            JSONObject state = loadState();
+            JSONObject existing = findPlugin(state, id);
+            if (existing != null && !repositoryId.equals(existing.optString("repositoryId", ""))) {
+                if ("zip".equals(repositoryId)) {
+                    if (!"local".equals(existing.optString("repositoryId", ""))) throw new IOException("已从其他来源安装同 id 插件，请先卸载");
+                } else if (!switchSource) {
+                    throw new IOException("已从其他来源安装同 id 插件，请先卸载或确认切换来源");
+                }
+            }
+            if (existing != null && repositoryId.equals(existing.optString("repositoryId", ""))
+                    && compareVersions(manifest.optString("version", ""), existing.optString("version", "")) < 0) {
+                throw new IOException("目标版本低于已安装版本");
+            }
+            writeBundle(getPluginDir(id), manifest, files);
+            long now = System.currentTimeMillis();
+            JSONObject p = existing != null ? existing : new JSONObject();
+            try {
+                p.put("id", id);
+                p.put("repositoryId", repositoryId);
+                p.put("sourceUrl", sourceUrl);
+                p.put("version", manifest.optString("version", "0.0.0"));
+                p.put("enabled", existing != null ? existing.optBoolean("enabled", true) : true);
+                p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
+                p.put("updatedAt", now);
+                p.put("modules", collectModuleHashes(id, pluginsDir));
+                p.put("remoteModules", collectRemoteModuleHashes(manifest));
+                if (existing == null) p.put("userDataOutdated", false);
+                applyManifestMeta(p, manifest, id, existing != null);
+            } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
+            JSONArray plugins = state.optJSONArray("plugins");
+            if (existing == null) plugins.put(p);
+            saveState(state);
+            return p;
+        }
+    }
 
-    /** 从仓库快照安装插件（同仓库可更新；跨来源需 switchSource=true）。 */
+    private static JSONObject collectModuleHashes(String id, File pluginsDir) {
+        JSONObject out = new JSONObject();
+        File dir = new File(pluginsDir, id);
+        List<File> all = new ArrayList<>();
+        collectJsFiles(dir, all);
+        for (File f : all) {
+            try {
+                String rel = dir.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+                try { out.put(rel, sha256Hex(readFile(f).getBytes("UTF-8"))); } catch (Exception ignored) { }
+            } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    private static void collectJsFiles(File dir, List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) collectJsFiles(f, out);
+            else if (f.getName().endsWith(".js") || f.getName().endsWith(".mjs")) out.add(f);
+        }
+    }
+
+    private static JSONObject collectRemoteModuleHashes(JSONObject manifest) {
+        JSONObject out = new JSONObject();
+        JSONArray arr = manifest.optJSONArray("remoteModules");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject rm = arr.optJSONObject(i);
+            if (rm == null) continue;
+            String url = rm.optString("url", "");
+            String sha = rm.optString("sha256", "");
+            try { out.put(url, sha); } catch (JSONException ignored) { }
+        }
+        return out;
+    }
+
     public JSONObject installFromRepo(String repoId, String pluginId, boolean switchSource) throws IOException {
         if (repoId == null || !repoId.matches("[A-Za-z0-9_-]{1,64}")) throw new IOException("仓库标识非法");
         JSONObject entry;
-        String manifestRel;
-        String scriptRel;
         String repoUrl;
         synchronized (GLOBAL_LOCK) {
             JSONObject snap = loadRepoSnapshot(repoId);
@@ -678,127 +868,38 @@ public class PluginStore {
                 }
             }
             if (entry == null) throw new IOException("仓库中未找到该插件");
-            manifestRel = entry.optString("manifest", "");
-            scriptRel = entry.optString("script", "");
         }
-        String manifestUrl = resolveUrl(repoUrl, manifestRel.isEmpty() ? ("plugins/" + pluginId + "/plugin.json") : manifestRel);
+        String manifestRel = entry.optString("manifest", "plugins/" + pluginId + "/plugin.json");
+        String manifestUrl = resolveUrl(repoUrl, manifestRel);
         validateHttpUrl(manifestUrl);
-        HttpFetcher.Fetched mf = HttpFetcher.fetchBytes(manifestUrl, null, 10000, 15000, MAX_MANIFEST_BYTES);
-        requireOkStatus(mf, "下载插件清单");
         JSONObject manifest;
         try {
-            manifest = new JSONObject(new String(mf.data, "UTF-8"));
+            manifest = new JSONObject(new String(fetchBytes(manifestUrl, MAX_MANIFEST_BYTES).data, "UTF-8"));
         } catch (Exception e) {
             throw new IOException("插件清单不是合法 JSON");
         }
         manifest = validateManifest(manifest, pluginId);
-        String scriptUrl;
-        if (scriptRel != null && !scriptRel.isEmpty()) {
-            scriptUrl = resolveUrl(manifestUrl, scriptRel);
-        } else {
-            String s = manifest.optString("script", "main.js");
-            scriptUrl = resolveUrl(manifestUrl, s);
-        }
-        byte[] script = new byte[0];
-        boolean hasCaps = manifest.optJSONArray("capabilities") != null && manifest.optJSONArray("capabilities").length() > 0;
-        if (scriptUrl != null) {
-            try {
-                HttpFetcher.Fetched sf = HttpFetcher.fetchBytes(scriptUrl, null, 10000, 15000, MAX_SCRIPT_BYTES);
-                requireOkStatus(sf, "下载插件脚本");
-                script = sf.data;
-            } catch (IOException e) {
-                if (hasCaps) throw new IOException("下载插件脚本失败：" + e.getMessage());
-                Log.w(TAG, "下载插件脚本失败（纯数据插件，忽略）：" + scriptUrl + " " + e.getMessage());
-            }
-        }
-        synchronized (GLOBAL_LOCK) {
-            JSONObject state = loadState();
-            JSONObject existing = findPlugin(state, pluginId);
-            boolean keepEnabled = true;
-            if (existing != null) {
-                String from = existing.optString("repositoryId", "");
-                if (!repoId.equals(from) && !switchSource) {
-                    throw new IOException("已从其他来源安装同 id 插件，请先卸载或确认切换来源");
-                }
-                if (repoId.equals(from) && compareVersions(manifest.optString("version", ""), existing.optString("version", "")) < 0) {
-                    throw new IOException("仓库版本低于已安装版本");
-                }
-                keepEnabled = existing.optBoolean("enabled", true);
-            }
-            writeBundle(getPluginDir(pluginId), manifest, script, null, repoId, manifestUrl, keepEnabled);
-            long now = System.currentTimeMillis();
-            JSONObject p = existing != null ? existing : new JSONObject();
-            try {
-                p.put("id", pluginId);
-                p.put("repositoryId", repoId);
-                p.put("sourceUrl", manifestUrl);
-                p.put("version", manifest.optString("version", "0.0.0"));
-                p.put("enabled", keepEnabled);
-                p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
-                p.put("updatedAt", now);
-                if (existing == null) p.put("userDataOutdated", false);
-                applyManifestMeta(p, manifest, pluginId, existing != null);
-            } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
-            JSONArray plugins = state.optJSONArray("plugins");
-            if (existing == null) plugins.put(p);
-            saveState(state);
-            return p;
-        }
+        LinkedHashMap<String, byte[]> files = downloadPluginFiles(manifest, manifestUrl);
+        return finishInstall(manifest, files, repoId, manifestUrl, switchSource);
     }
 
-    /** 通过单插件清单 URL 安装（辅）。 */
     public JSONObject installFromManifestUrl(String url) throws IOException {
         validateHttpUrl(url);
-        HttpFetcher.Fetched mf = HttpFetcher.fetchBytes(url, null, 10000, 15000, MAX_MANIFEST_BYTES);
-        requireOkStatus(mf, "下载插件清单");
-        String body = new String(mf.data, mf.charset != null ? mf.charset : "UTF-8");
         JSONObject manifest;
-        try { manifest = validateManifest(new JSONObject(body), null); }
-        catch (Exception e) { throw new IOException("插件清单无效：" + e.getMessage()); }
-        String id = manifest.optString("id", "");
-        String scriptRel = manifest.optString("script", "main.js");
-        String scriptUrl = resolveUrl(url, scriptRel);
-        byte[] script = new byte[0];
-        boolean hasCaps = manifest.optJSONArray("capabilities") != null && manifest.optJSONArray("capabilities").length() > 0;
         try {
-            HttpFetcher.Fetched sf = HttpFetcher.fetchBytes(scriptUrl, null, 10000, 15000, MAX_SCRIPT_BYTES);
-            requireOkStatus(sf, "下载插件脚本");
-            script = sf.data;
-        } catch (IOException e) {
-            if (hasCaps) throw new IOException("下载插件脚本失败：" + e.getMessage());
-            Log.w(TAG, "下载插件脚本失败（纯数据插件，忽略）：" + e.getMessage());
+            manifest = new JSONObject(new String(fetchBytes(url, MAX_MANIFEST_BYTES).data, "UTF-8"));
+        } catch (Exception e) {
+            throw new IOException("插件清单无效：" + e.getMessage());
         }
-        synchronized (GLOBAL_LOCK) {
-            JSONObject state = loadState();
-            JSONObject existing = findPlugin(state, id);
-            if (existing != null && !"local".equals(existing.optString("repositoryId", ""))) {
-                throw new IOException("已从其他来源安装同 id 插件，请先卸载或确认切换来源");
-            }
-            writeBundle(getPluginDir(id), manifest, script, null, "local", url, true);
-            long now = System.currentTimeMillis();
-            JSONObject p = existing != null ? existing : new JSONObject();
-            try {
-                p.put("id", id);
-                p.put("repositoryId", "local");
-                p.put("sourceUrl", url);
-                p.put("version", manifest.optString("version", "0.0.0"));
-                p.put("enabled", existing != null ? existing.optBoolean("enabled", true) : true);
-                p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
-                p.put("updatedAt", now);
-                if (existing == null) p.put("userDataOutdated", false);
-                applyManifestMeta(p, manifest, id, existing != null);
-            } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
-            if (existing == null) state.optJSONArray("plugins").put(p);
-            saveState(state);
-            return p;
-        }
+        manifest = validateManifest(manifest, null);
+        LinkedHashMap<String, byte[]> files = downloadPluginFiles(manifest, url);
+        return finishInstall(manifest, files, "local", url, false);
     }
 
-    /** 本地 zip 安装：校验 zip slip、大小、数量、压缩比，解压后校验 plugin.json。 */
     public JSONObject installFromZip(File zipFile) throws IOException {
         if (zipFile == null || !zipFile.exists()) throw new IOException("上传文件不存在");
         if (zipFile.length() > MAX_ZIP_TOTAL) throw new IOException("zip 文件过大");
-        File tmpExtract = new File(updateDir, "zip_extract_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 100000) + ".tmp");
+        File tmpExtract = new File(updateDir, "zip_" + System.currentTimeMillis() + "_" + (int)(Math.random() * 100000) + ".tmp");
         deleteRecursive(tmpExtract);
         if (!tmpExtract.mkdirs()) throw new IOException("无法创建解压目录");
         try {
@@ -812,16 +913,11 @@ public class PluginStore {
                     count++;
                     if (count > MAX_ZIP_ENTRIES) throw new IOException("zip 条目过多");
                     String name = e.getName() == null ? "" : e.getName().replace('\\', '/');
-                    if (name.isEmpty()) continue;
+                    if (name.isEmpty() || e.isDirectory()) continue;
                     if (name.startsWith("/") || name.contains("../") || name.equals("..") || name.contains("/..")) {
                         throw new IOException("zip 包含非法路径：" + name);
                     }
-                    if (e.isDirectory()) continue;
-                    long size = e.getSize();
-                    long comp = e.getCompressedSize();
-                    if (size > MAX_ZIP_SINGLE) throw new IOException("zip 内单个文件过大");
-                    if (size > 0 && comp > 0 && size > comp * 100) throw new IOException("zip 压缩比异常");
-                    String safe = sanitizeAssetPath(name);
+                    String safe = sanitizePluginPath(name);
                     if (safe == null) throw new IOException("zip 包含非法路径：" + name);
                     File out = new File(tmpExtract, safe);
                     String canonOut = out.getCanonicalPath();
@@ -830,55 +926,43 @@ public class PluginStore {
                     try (InputStream in = zf.getInputStream(e)) {
                         copyLimited(in, out, MAX_ZIP_SINGLE);
                     }
-                    long actual = out.length();
-                    if (actual > MAX_ZIP_SINGLE) throw new IOException("zip 内单个文件过大");
-                    total += actual;
+                    total += out.length();
                     if (total > MAX_ZIP_TOTAL) throw new IOException("zip 解压总量过大");
                 }
             } finally {
                 zf.close();
             }
-            JSONObject manifest = validateManifest(readManifestFile(tmpExtract), null);
+            JSONObject manifest;
+            try {
+                manifest = new JSONObject(readFile(new File(tmpExtract, "plugin.json")));
+            } catch (Exception e) {
+                throw new IOException("缺少或非法 plugin.json");
+            }
+            manifest = validateManifest(manifest, null);
             String id = manifest.optString("id", "");
-            byte[] script = new byte[0];
-            File scriptFile = new File(tmpExtract, "main.js");
-            if (scriptFile.exists()) {
-                if (scriptFile.length() > MAX_SCRIPT_BYTES) throw new IOException("main.js 过大");
-                script = readFile(scriptFile).getBytes("UTF-8");
-            }
-            synchronized (GLOBAL_LOCK) {
-                JSONObject state = loadState();
-                JSONObject existing = findPlugin(state, id);
-                if (existing != null && !"local".equals(existing.optString("repositoryId", ""))) {
-                    throw new IOException("已从仓库安装同 id 插件，请先卸载后再安装本地版本");
+            LinkedHashMap<String, byte[]> files = new LinkedHashMap<>();
+            JSONArray declared = manifest.optJSONArray("files");
+            if (declared != null) {
+                for (int i = 0; i < declared.length(); i++) {
+                    String rel = declared.optString(i, "");
+                    String safe = sanitizePluginPath(rel);
+                    if (safe == null) throw new IOException("files 路径非法：" + rel);
+                    File f = new File(tmpExtract, safe);
+                    if (!f.exists()) throw new IOException("缺少插件文件：" + safe);
+                    if (f.length() > MAX_MODULE_BYTES) throw new IOException("模块过大：" + safe);
+                    files.put(safe, readFile(f).getBytes("UTF-8"));
                 }
-                File target = new File(pluginsDir, id);
-                File bak = new File(pluginsDir, id + ".bak");
-                deleteRecursive(bak);
-                if (target.exists() && !target.renameTo(bak)) throw new IOException("备份旧插件失败");
-                if (!tmpExtract.renameTo(target)) {
-                    if (bak.exists()) bak.renameTo(target);
-                    throw new IOException("安装插件失败");
+            } else {
+                File dir = tmpExtract;
+                List<File> js = new ArrayList<>();
+                collectJsFiles(dir, js);
+                for (File f : js) {
+                    String rel = dir.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+                    if (f.length() > MAX_MODULE_BYTES) throw new IOException("模块过大：" + rel);
+                    files.put(rel, readFile(f).getBytes("UTF-8"));
                 }
-                deleteRecursive(bak);
-                long now = System.currentTimeMillis();
-                JSONObject p = existing != null ? existing : new JSONObject();
-                try {
-                    p.put("id", id);
-                    p.put("repositoryId", "local");
-                    p.put("sourceUrl", "zip:" + zipFile.getName());
-                    p.put("version", manifest.optString("version", "0.0.0"));
-                    p.put("enabled", existing != null ? existing.optBoolean("enabled", true) : true);
-                    p.put("installedAt", existing != null ? existing.optLong("installedAt", now) : now);
-                    p.put("updatedAt", now);
-                    if (existing == null) p.put("userDataOutdated", false);
-                    applyManifestMeta(p, manifest, id, existing != null);
-                    p.put("sha256", sha256Hex(zipFile));
-                } catch (JSONException e) { throw new IOException("保存插件状态失败"); }
-                if (existing == null) state.optJSONArray("plugins").put(p);
-                saveState(state);
-                return p;
             }
+            return finishInstall(manifest, files, "zip", "zip:" + zipFile.getName(), false);
         } finally {
             deleteRecursive(tmpExtract);
         }
@@ -892,10 +976,11 @@ public class PluginStore {
             if (idx < 0) return false;
             plugins.remove(idx);
             saveState(state);
-            deleteRecursive(getPluginDir(id));
-            if (deleteData) deleteRecursive(getUserdataDir(id));
-            return true;
         }
+        deleteRecursive(getPluginDir(id));
+        deleteRecursive(getCacheDir(id));
+        if (deleteData) deleteRecursive(getUserdataDir(id));
+        return true;
     }
 
     public boolean setEnabled(String id, boolean enabled) throws IOException {
@@ -913,7 +998,7 @@ public class PluginStore {
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
             JSONArray plugins = state.optJSONArray("plugins");
-            if (ids == null) return false;
+            if (ids == null || plugins == null) return false;
             JSONArray ordered = new JSONArray();
             Set<String> added = new HashSet<>();
             for (int i = 0; i < ids.length(); i++) {
@@ -934,14 +1019,13 @@ public class PluginStore {
     public boolean clearUserdata(String id) {
         if (!isValidId(id)) return false;
         deleteRecursive(getUserdataDir(id));
+        deleteRecursive(getRemoteCacheDir(id));
+        deleteRecursive(getCacheDir(id));
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
             JSONObject p = findPlugin(state, id);
             if (p != null && p.optBoolean("userDataOutdated", false)) {
-                try {
-                    p.put("userDataOutdated", false);
-                    saveState(state);
-                } catch (Exception ignored) { }
+                try { p.put("userDataOutdated", false); saveState(state); } catch (Exception ignored) { }
             }
         }
         return true;
@@ -953,12 +1037,19 @@ public class PluginStore {
             JSONObject p = findPlugin(state, id);
             if (p == null) throw new IOException("插件未安装");
             String repoId = p.optString("repositoryId", "");
-            if ("local".equals(repoId)) throw new IOException("本地安装的插件请重新安装更新");
-            return installFromRepo(repoId, id, false);
+            if ("local".equals(repoId) || "zip".equals(repoId)) throw new IOException("本地安装的插件请重新安装更新");
+        }
+        return installFromRepo(repoIdOf(id), id, false);
+    }
+
+    private String repoIdOf(String id) {
+        synchronized (GLOBAL_LOCK) {
+            JSONObject p = findPlugin(loadState(), id);
+            return p != null ? p.optString("repositoryId", "") : "";
         }
     }
 
-    // ------------------------------------------------------------ 已安装插件与合并频道
+    // ------------------------------------------------------------ 已安装插件 / 菜单合并
 
     public JSONArray listInstalledPlugins() {
         synchronized (GLOBAL_LOCK) {
@@ -979,23 +1070,23 @@ public class PluginStore {
                     row.put("sourceUrl", p.optString("sourceUrl", ""));
                     row.put("installedAt", p.optLong("installedAt", 0));
                     row.put("updatedAt", p.optLong("updatedAt", 0));
+                    row.put("modules", p.optJSONObject("modules") != null ? p.optJSONObject("modules") : new JSONObject());
+                    row.put("remoteModules", p.optJSONObject("remoteModules") != null ? p.optJSONObject("remoteModules") : new JSONObject());
                     File mf = getManifestFile(id);
-                    JSONObject m = mf.exists() ? new JSONObject(readFile(mf)) : null;
-                    if (m != null) {
+                    if (mf.exists()) {
+                        JSONObject m = new JSONObject(readFile(mf));
                         row.put("name", m.optString("name", id));
                         row.put("desc", m.optString("desc", ""));
-                        row.put("apiVersion", m.optInt("apiVersion", 1));
-                        JSONArray chs = m.optJSONArray("channels");
-                        row.put("channelCount", chs != null ? chs.length() : 0);
-                        JSONArray cats = m.optJSONArray("categories");
-                        row.put("categoryCount", cats != null ? cats.length() : 0);
-                        JSONArray caps = m.optJSONArray("capabilities");
-                        row.put("capabilities", caps != null ? caps : new JSONArray());
-                        int minKernel = m.optInt("minKernel", 0);
-                        row.put("minKernel", minKernel);
-                        row.put("kernelCompatible", isApiCompatible(m.optInt("apiVersion", 1)) && minKernel <= KERNEL_VERSION);
+                        row.put("apiVersion", m.optInt("apiVersion", KERNEL_API_VERSION));
+                        row.put("minKernel", m.optInt("minKernel", 0));
+                        row.put("kernelCompatible", isApiCompatible(m.optInt("apiVersion", KERNEL_API_VERSION)) && m.optInt("minKernel", 0) <= KERNEL_VERSION);
                         row.put("minUserdataVersion", m.optString("minUserdataVersion", ""));
                         row.put("userDataOutdated", p.optBoolean("userDataOutdated", false));
+                        row.put("capabilities", m.optJSONArray("capabilities") != null ? m.optJSONArray("capabilities") : new JSONArray());
+                        row.put("methods", m.optJSONArray("methods") != null ? m.optJSONArray("methods") : new JSONArray());
+                        row.put("channelCount", countChannelsStatic(m.optJSONArray("groups")));
+                        row.put("categoryCount", m.optJSONArray("categories") != null ? m.optJSONArray("categories").length() : 0);
+                        row.put("groupCount", m.optJSONArray("groups") != null ? m.optJSONArray("groups").length() : 0);
                     }
                 } catch (Exception ignored) { }
                 out.put(row);
@@ -1004,7 +1095,33 @@ public class PluginStore {
         }
     }
 
-    /** 获取已启用插件的运行时元数据（频道菜单 + 脚本 + 能力 + domains）。 */
+    private static int countChannelsStatic(JSONArray groups) {
+        int n = 0;
+        if (groups == null) return n;
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject g = groups.optJSONObject(i);
+            if (g != null) {
+                JSONArray chs = g.optJSONArray("channels");
+                if (chs != null) n += chs.length();
+            }
+        }
+        return n;
+    }
+
+    public JSONObject getManifest(String id) throws IOException {
+        File f = getManifestFile(id);
+        if (!f.exists()) throw new IOException("插件未安装：" + id);
+        try { return new JSONObject(readFile(f)); } catch (Exception e) { throw new IOException("plugin.json 解析失败"); }
+    }
+
+    public String getPluginScript(String id) throws IOException {
+        JSONObject m = getManifest(id);
+        String script = m.optString("script", "plugin.js");
+        File f = getPluginFile(id, script);
+        if (f == null || !f.exists()) throw new IOException("缺少入口脚本：" + script);
+        return readFile(f);
+    }
+
     public JSONArray getEnabledPluginsRuntime() {
         synchronized (GLOBAL_LOCK) {
             JSONObject state = loadState();
@@ -1016,20 +1133,24 @@ public class PluginStore {
                 if (p == null || !p.optBoolean("enabled", true)) continue;
                 String id = p.optString("id", "");
                 try {
-                    File dir = getPluginDir(id);
-                    JSONObject m = new JSONObject(readFile(new File(dir, "plugin.json")));
+                    JSONObject m = getManifest(id);
+                    if (!isApiCompatible(m.optInt("apiVersion", KERNEL_API_VERSION))) continue;
+                    if (m.optInt("minKernel", 0) > KERNEL_VERSION) continue;
                     JSONObject row = new JSONObject();
                     row.put("id", id);
                     row.put("name", m.optString("name", id));
                     row.put("version", m.optString("version", p.optString("version", "")));
-                    row.put("apiVersion", m.optInt("apiVersion", 1));
+                    row.put("apiVersion", m.optInt("apiVersion", KERNEL_API_VERSION));
                     row.put("minKernel", m.optInt("minKernel", 0));
-                    row.put("domains", m.optJSONArray("domains"));
-                    row.put("capabilities", m.optJSONArray("capabilities"));
-                    row.put("categories", m.optJSONArray("categories"));
-                    row.put("channels", m.optJSONArray("channels"));
-                    File sf = new File(dir, "main.js");
-                    row.put("script", sf.exists() ? readFile(sf) : "");
+                    row.put("domains", m.optJSONArray("domains") != null ? m.optJSONArray("domains") : new JSONArray());
+                    row.put("capabilities", m.optJSONArray("capabilities") != null ? m.optJSONArray("capabilities") : new JSONArray());
+                    row.put("methods", m.optJSONArray("methods") != null ? m.optJSONArray("methods") : new JSONArray());
+                    row.put("categories", m.optJSONArray("categories") != null ? m.optJSONArray("categories") : new JSONArray());
+                    row.put("groups", m.optJSONArray("groups") != null ? m.optJSONArray("groups") : new JSONArray());
+                    row.put("catalogEffects", m.optJSONArray("catalogEffects") != null ? m.optJSONArray("catalogEffects") : new JSONArray());
+                    row.put("remoteModules", m.optJSONArray("remoteModules") != null ? m.optJSONArray("remoteModules") : new JSONArray());
+                    row.put("remoteCacheTtlSec", m.optInt("remoteCacheTtlSec", 86400));
+                    row.put("script", m.optString("script", "plugin.js"));
                     out.put(row);
                 } catch (Exception e) {
                     Log.w(TAG, "读取插件失败：" + id, e);
@@ -1039,7 +1160,7 @@ public class PluginStore {
         }
     }
 
-    /** 合并已启用插件 → 频道菜单格式 {categories:[{tag,name}], data:[{tag,name,category,pluginId,pluginName,vods:[{name,url,category,pluginId,options,loginUrl,autoNextSelector}]}]}; 兼容旧 page_browser/BrowserActivity。 */
+    /** 合并启用插件 → 菜单 v2（categories 一级页签 + groups 二级页签）。 */
     public JSONObject getMergedMenu() {
         JSONArray plugins = getEnabledPluginsRuntime();
         JSONObject result = new JSONObject();
@@ -1053,9 +1174,9 @@ public class PluginStore {
                 String pid = p.optString("id", "");
                 String pname = p.optString("name", pid);
                 JSONArray cats = p.optJSONArray("categories");
-                JSONArray chs = p.optJSONArray("channels");
-                if (chs == null) continue;
-                java.util.Map<String, String> catNames = new java.util.LinkedHashMap<>();
+                JSONArray groups = p.optJSONArray("groups");
+                if (groups == null) continue;
+                java.util.Map<String, String> catNames = new LinkedHashMap<>();
                 if (cats != null) {
                     for (int c = 0; c < cats.length(); c++) {
                         JSONObject co = cats.optJSONObject(c);
@@ -1065,78 +1186,105 @@ public class PluginStore {
                         if (!tag.isEmpty()) catNames.put(tag, nm);
                     }
                 }
-                java.util.LinkedHashMap<String, JSONArray> byCat = new java.util.LinkedHashMap<>();
-                Set<String> seenUrls = new HashSet<>();
-                for (int c = 0; c < chs.length(); c++) {
-                    JSONObject ch = chs.optJSONObject(c);
-                    if (ch == null) continue;
-                    String normU = ch.optString("url", "").trim().toLowerCase();
-                    if (!normU.isEmpty() && !seenUrls.add(normU)) continue;
-                    String cat = ch.optString("category", "default");
+                for (int gi = 0; gi < groups.length(); gi++) {
+                    JSONObject g = groups.optJSONObject(gi);
+                    if (g == null) continue;
+                    String gid = g.optString("id", "");
+                    String gname = g.optString("name", gid);
+                    String cat = g.optString("category", "default");
                     if (cat.isEmpty()) cat = "default";
                     if (!catNames.containsKey(cat)) catNames.put(cat, cat);
-                    JSONArray arr = byCat.get(cat);
-                    if (arr == null) { arr = new JSONArray(); byCat.put(cat, arr); }
-                    JSONObject vod = new JSONObject();
-                    vod.put("name", ch.optString("name", ""));
-                    vod.put("url", ch.optString("url", ""));
-                    vod.put("category", cat);
-                    vod.put("pluginId", pid);
-                    JSONObject opts = ch.optJSONObject("options");
-                    if (opts != null) {
-                        if (opts.has("loginUrl")) vod.put("loginUrl", opts.optString("loginUrl", ""));
-                        if (opts.has("autoNextSelector")) vod.put("autoNextSelector", opts.optString("autoNextSelector", ""));
-                        if (opts.has("site")) vod.put("site", opts.optString("site", ""));
-                    }
-                    arr.put(vod);
-                }
-                for (java.util.Map.Entry<String, JSONArray> e : byCat.entrySet()) {
-                    String cat = e.getKey();
-                    String catName = catNames.get(cat);
-                    if (catName == null) catName = cat;
                     if (catTags.add(cat)) {
                         JSONObject co = new JSONObject();
                         co.put("tag", cat);
-                        co.put("name", catName);
+                        co.put("name", catNames.get(cat));
                         catsOut.put(co);
                     }
-                    JSONObject g = new JSONObject();
-                    g.put("tag", pid + "-" + cat);
-                    g.put("name", catName + "（" + pname + "）");
-                    g.put("category", cat);
-                    g.put("pluginId", pid);
-                    g.put("pluginName", pname);
-                    g.put("vods", e.getValue());
-                    groupsOut.put(g);
+                    JSONObject groupOut = new JSONObject();
+                    groupOut.put("tag", pid + ":" + gid);
+                    groupOut.put("groupKey", pid + ":" + gid);
+                    groupOut.put("groupId", gid);
+                    groupOut.put("name", gname);
+                    groupOut.put("category", cat);
+                    groupOut.put("categoryName", catNames.get(cat));
+                    groupOut.put("pluginId", pid);
+                    groupOut.put("pluginName", pname);
+                    boolean dynamic = g.optJSONObject("provider") != null;
+                    groupOut.put("dynamic", dynamic);
+                    groupOut.put("ttlSec", g.optInt("ttlSec", 300));
+                    groupOut.put("refreshOnOpen", g.optBoolean("refreshOnOpen", true));
+                    JSONArray vods = new JSONArray();
+                    if (!dynamic) {
+                        JSONArray chs = g.optJSONArray("channels");
+                        if (chs != null) {
+                            Set<String> seen = new HashSet<>();
+                            for (int c = 0; c < chs.length(); c++) {
+                                JSONObject ch = chs.optJSONObject(c);
+                                if (ch == null) continue;
+                                String u = ch.optString("url", "").trim().toLowerCase(java.util.Locale.ROOT);
+                                if (!u.isEmpty() && !seen.add(u)) continue;
+                                JSONObject vod = new JSONObject();
+                                vod.put("name", ch.optString("name", ""));
+                                vod.put("url", ch.optString("url", ""));
+                                vod.put("loginUrl", ch.optString("loginUrl", ""));
+                                vod.put("autoNextSelector", ch.optString("autoNextSelector", ""));
+                                vod.put("site", ch.optString("site", ""));
+                                vods.put(vod);
+                            }
+                        }
+                    } else {
+                        File f = new File(getCacheDir(pid), gid + ".json");
+                        if (f.exists()) {
+                            try {
+                                JSONObject cache = new JSONObject(readFile(f));
+                                JSONArray items = cache.optJSONArray("items");
+                                if (items != null) vods = items;
+                            } catch (Exception ignored) { }
+                        }
+                    }
+                    long fetchedAt = dynamic ? readCacheFetchedAt(pid, gid) : 0;
+                    int ttl = g.optInt("ttlSec", 300);
+                    boolean stale = dynamic && (fetchedAt == 0 || System.currentTimeMillis() - fetchedAt > ttl * 1000L);
+                    groupOut.put("fetchedAt", fetchedAt);
+                    groupOut.put("stale", stale);
+                    groupOut.put("error", "");
+                    groupOut.put("vods", vods);
+                    groupsOut.put(groupOut);
                 }
             }
             result.put("code", 0);
             result.put("categories", catsOut);
             result.put("data", groupsOut);
-            result.put("version", 1);
-            result.put("updated", System.currentTimeMillis());
+            result.put("updatedAt", System.currentTimeMillis());
         } catch (JSONException ignored) { }
         return result;
     }
 
-    private static String[] parseVersionParts(String v) {
-        String[] raw = (v == null ? "" : v).trim().split("[^0-9]+");
-        java.util.List<String> out = new java.util.ArrayList<>();
-        for (String s : raw) { if (s != null && !s.isEmpty()) out.add(s); }
-        return out.toArray(new String[0]);
+    private long readCacheFetchedAt(String pluginId, String groupId) {
+        File f = new File(getCacheDir(pluginId), groupId + ".json");
+        if (!f.exists()) return 0;
+        try {
+            return new JSONObject(readFile(f)).optLong("fetchedAt", 0);
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
-    /** 语义化版本比较：返回 a>b 正数，a<b 负数，相等 0。 */
-    public static int compareVersions(String a, String b) {
-        String[] pa = parseVersionParts(a);
-        String[] pb = parseVersionParts(b);
-        int n = Math.max(pa.length, pb.length);
-        for (int i = 0; i < n; i++) {
-            long va = 0, vb = 0;
-            try { if (i < pa.length && !pa[i].isEmpty()) va = Long.parseLong(pa[i]); } catch (Exception ignored) { }
-            try { if (i < pb.length && !pb[i].isEmpty()) vb = Long.parseLong(pb[i]); } catch (Exception ignored) { }
-            if (va != vb) return va > vb ? 1 : -1;
-        }
-        return 0;
+    /** 保存动态分组缓存（CatalogManager 调用）。 */
+    public void saveDynamicCache(String pluginId, String groupId, JSONObject cache) throws IOException {
+        if (!isValidId(pluginId) || groupId == null || groupId.isEmpty() || groupId.length() > 64) throw new IOException("分组标识非法");
+        File dir = getCacheDir(pluginId);
+        if (!dir.exists()) dir.mkdirs();
+        atomicWrite(new File(dir, groupId + ".json"), cache.toString().getBytes("UTF-8"));
+    }
+
+    public JSONObject loadDynamicCache(String pluginId, String groupId) {
+        File f = new File(getCacheDir(pluginId), groupId + ".json");
+        if (!f.exists()) return null;
+        try { return new JSONObject(readFile(f)); } catch (Exception e) { return null; }
+    }
+
+    public void clearDynamicCache(String pluginId) {
+        deleteRecursive(new File(getCacheDir(pluginId), "remote-modules"));
     }
 }
