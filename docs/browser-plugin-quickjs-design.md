@@ -123,6 +123,8 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - **目录调用模式默认只读页面**：`catalog` 调用（groups[].provider 方法）可使用只读页面工具 `ctx.dom.query/queryAll/text/attr/wait` 与 `ctx.video()` 只读状态（`found/currentTime/duration/paused/ended`、`on`/`refresh`）；**写/有副作用工具** `ctx.navigate`、`ctx.dom.click`、`ctx.video().play/pause/seek`、`ctx.episodes.set`、`ctx.qualities.set` 默认拒绝 `not-allowed-in-catalog`。插件可在 `plugin.json.catalogEffects[]` 显式声明允许的副作用（取值 `navigate|click|videoControl|episodes|qualities`，≤5 项）才可用；未声明即拒绝并记调试事件。
 - 无可用页面时（BrowserActivity 未打开、Page Agent 尚未就绪、或当前页面不属于该插件 context）：任何调用方的 `ctx.dom/video/navigate/episodes.set/qualities.set` 均立即 `page-not-ready`（目录方法也适用；插件可捕获后走 `ctx.http.request` 等）；有同一插件页面打开时目录方法同样可以使用这些页面工具。
 
+> **页面弹窗（popup）扩展**：Page Agent 周期检测可见阻塞弹窗并上报 `popup` 事件。宿主处理优先级：① 插件声明 `onPopup` 能力 → 只调用 `onPopup(ctx, info)`，失败/ignore 不回退通用；② 未声明 `onPopup` 但声明 `popupCloseSelectors` → 只按该选择器列表关闭，失败不回退通用；③ 两者均未声明 → 宿主通用关闭（`popup.genericClose`）。弹窗处理后宿主可重试 `play`。该机制用于登录/会员/广告/提示遮罩等阻塞播放的场景，登录流程中由插件自行决定 ignore。
+
 ### 4.2 命令集
 
 - 选择器：非空字符串 ≤256，禁止 `" ' \ < > \r \n`（数据通道传入）；错误 `invalid-selector`；句柄 `{__handle:"hN"}` 为不透明 token（存 selector+index，悬空重解析一次，失败 `stale-handle`）。
@@ -190,7 +192,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - 字段校验：
   - `id`: `^[a-z0-9][a-z0-9._-]{0,63}$`；`name` ≤80；`version` ≤32 语义化比较；`desc` ≤500。
   - `apiVersion`: 正整数（当前内核 `KERNEL_API_VERSION=2`）；`minKernel`: 0..1000 默认 0；`minUserdataVersion`: 可空 ≤32。兼容条件：`apiVersion == KERNEL_API_VERSION` 且 `minKernel <= KERNEL_VERSION`（当前 `KERNEL_VERSION=2`）。不兼容时不自动卸载：Web 标记“API 不兼容”，不创建/加载 JS context，静态 groups 菜单仍可展示并走内核默认能力；动态分组无缓存时为空并记录错误；能力/目录调用记 `incompatible`/`plugin-not-loaded`；兼容后自动恢复加载。
-  - `capabilities`: 可选，player 能力白名单子集 `ok,play,pause,togglePlay,seek,next,prev,fullscreen,pickVideo,episodes,playEpisode,qualities,setQuality,onPageLoaded`；声明了 capabilities 时 `script` 必填。
+  - `capabilities`: 可选，player 能力白名单子集 `ok,play,pause,togglePlay,seek,next,prev,fullscreen,pickVideo,episodes,playEpisode,qualities,setQuality,onPageLoaded,onPopup`；声明了 capabilities 时 `script` 必填。
   - `methods`: 可选字符串数组 ≤20，每项 `[A-Za-z_][A-Za-z0-9_]{0,63}`；存在带 `provider` 的分组时必须非空且 provider.method 在列表中；`capabilities` 与 `methods` 名称集合必须互斥（重名 → 校验失败 `export-name-conflict`）。声明了 methods 时 `script` 必填。
   - `domains`: 可选数组 ≤50 合法主机名；与所有静态频道/当前打开频道的域合并为**统一的插件声明域**（§5.1），用于 `ctx.http.request` Cookie 附带、`navigate` 目标、页面工具域门控；目录方法与页面能力使用同一套声明域，不再分别计算。
   - `remoteModules`: 可选数组 ≤50；每项对象 `{url, sha256?}`：`url` 必须为绝对 `https://` URL、无 userinfo、无 `#fragment`、路径后缀 `.js`/`.mjs`、长度 ≤2048、规范化后不得重复；`sha256` 可选、必须 64 位十六进制（大小写不敏感，规范为小写）；不允许 `http://`、`data:`、`file:`、相对 URL、裸模块名。声明即预取清单（在 context 创建前由宿主预取，见 §3.3）；`remoteModules` 不参与 `files`（不在插件包/zip/仓库 files 内）。
@@ -200,6 +202,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - `groups`: 必填 1..64；每项 `id` 同插件唯一（`^[a-z0-9][a-z0-9._-]{0,63}$`）、`name` 1..80、`category` 可空默认 `default`；**必须且只能二选一**：
     - 静态 `channels`: 数组 ≤3000（全插件合计）；每项 `name` 1..120、`url` http/https、`loginUrl` 可空 http/https、`autoNextSelector` 可空 ≤256 且通过选择器黑名单字符校验（禁 `" ' \ < > \r \n`，见 §4.2）、`site` 可空 ≤64；同组 URL 归一化去重；空数组允许。
     - 动态 `provider`: `{method 必填且在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
+  - `popupCloseSelectors`: 可选，≤20 个选择器字符串（同选择器黑名单校验）；与 `onPopup` 均为可选弹窗接管声明。
   - 旧字段（顶层 `channels`、`dynamicChannels`、`entrypoints`、`match`、`defaults`、频道项的 `options` 嵌套）一律不存在（无旧兼容；未知字段校验警告并忽略，不生效）。注意 `capabilities`、`domains` 是本版正式顶层字段。
 - **声明域（统一一套）**：所有静态 `groups[].channels[].url/loginUrl` 的 eTLD+1 ∪ 当前打开频道 URL/loginUrl 的 host 的 eTLD+1（动态频道打开时加入）∪ `domains[]`。页面技术与目录方法共用这套域：`ctx.http.request` Cookie 仅声明域附带、`ctx.navigate` 仅声明域目标、页面工具仅当前页面 host 命中声明域时生效（`out-of-scope` 否则）。动态频道的 API 域需在 `domains[]` 显式声明（未被打开的动态频道结果 host 不自动进入声明域）。匹配：host 等于域或是其子域；内置简化 PSL（后续可替换 Public Suffix List）。
 - 字段校验：入口脚本路径（包内相对、`.js`/`.mjs`、无越界）、可选 `files` 列表（包内相对文件路径，≤200 项，包含入口脚本及所有被 import 的模块/资源；禁止 `..`/绝对路径/反斜杠；zip 与仓库安装以其为全集；见 §9）。校验禁止：`provider` 指向未声明 method、动态分组和静态频道同时存在、缺失 `groups`、入口 script 缺失/路径越界。

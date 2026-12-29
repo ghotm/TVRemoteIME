@@ -39,6 +39,71 @@ function clickPrevByText(){try{var sel='button,a,[role=button]';var re=/^(上一
 function defaultNext(){if(CFG.autoNextSelector){try{var e=document.querySelector(CFG.autoNextSelector);if(e&&visible(e)){e.click();return true;}}catch(x){}}return clickNextByText();}
 function defaultPrev(){return clickPrevByText();}
 function defaultFullscreen(){try{if(window.__tvFullscreen){if(window.__tvFullscreen.request)window.__tvFullscreen.request();else window.__tvFullscreen.try();return true;}}catch(e){}return false;}
+var lastPopupKey='',lastPopupAt=0;
+function popupRect(el){try{return el.getBoundingClientRect();}catch(e){return {width:0,height:0,left:0,top:0};}}
+function findCloseButton(root){
+  try{
+    var els=root.querySelectorAll('button,a,[role=button],[class*=close],[id*=close],[aria-label*=关闭],[title*=关闭],span,div');
+    for(var i=0;i<els.length;i++){
+      var el=els[i]; if(!visible(el))continue;
+      var r=el.getBoundingClientRect(); if(r.width>120&&r.height>80)continue;
+      var t=((el.innerText||el.textContent||'')+'').trim(); if(t.length>12)continue;
+      if(/登录|注册|确定|支付|购买|立即|开通/.test(t))continue;
+      var h=((el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(el.className||'')+' '+(el.id||''));
+      var closeText=/^(×|✕|x|X|关闭|取消|稍后再说|跳过|我知道了|知道了|以后再说)$/.test(t);
+      if(closeText||/关闭|close/i.test(h))return el;
+    }
+  }catch(e){}
+  return null;
+}
+function findPopup(){
+  try{
+    var vw=window.innerWidth||document.documentElement.clientWidth||1920;
+    var vh=window.innerHeight||document.documentElement.clientHeight||1080;
+    var sels=['[role=dialog]','[aria-modal=true]','.modal','.dialog','.popup','.overlay','.mask','.bili-mini-login','.bili-mini-mask','[class*=modal]','[class*=dialog]','[class*=popup]','[class*=login]','[class*=mask]'];
+    var seen=[]; var best=null,bestScore=0;
+    for(var i=0;i<sels.length;i++){
+      var els=document.querySelectorAll(sels[i]);
+      for(var j=0;j<els.length;j++){
+        var el=els[j]; if(seen.indexOf(el)>=0)continue; seen.push(el);
+        if(!visible(el))continue; if(el===document.body||el===document.documentElement)continue;
+        try{if(el.querySelector&&el.querySelector('video'))continue;}catch(e){}
+        var r=popupRect(el); var area=r.width*r.height; if(r.width<180||r.height<90)continue;
+        var ratio=area/(vw*vh); if(ratio<0.05)continue;
+        var cs=getComputedStyle(el); var pos=cs.position||''; var z=parseInt(cs.zIndex,10)||0;
+        var hint=((el.className||'')+' '+(el.id||'')+' '+(el.getAttribute('role')||'')+' '+(el.getAttribute('aria-modal')||''));
+        if(!/modal|dialog|popup|mask|overlay|login|登录/i.test(hint)&&pos!=='fixed'&&pos!=='absolute'&&z<100)continue;
+        var score=ratio+(/modal|dialog|popup|login|登录/i.test(hint)?0.4:0)+(pos==='fixed'?0.2:0);
+        if(score>bestScore){bestScore=score;best=el;}
+      }
+    }
+    if(!best)return null;
+    var close=findCloseButton(best);
+    var txt=((best.innerText||best.textContent||'')+'').replace(/\s+/g,' ').trim().slice(0,120);
+    var key=(best.id||'')+'|'+(best.className||'')+'|'+txt.slice(0,48);
+    return {el:best,close:close,info:{found:true,key:key,text:txt,closeFound:!!close,type:/登录|login/i.test(txt)?'login':(/会员|vip|开通/i.test(txt)?'vip':'popup')}};
+  }catch(e){return null;}
+}
+function detectPopup(){var p=findPopup();return p?p.info:{found:false};}
+function reportPopup(){
+  try{
+    var p=findPopup(); if(!p)return;
+    var now=Date.now(); if(p.info.key===lastPopupKey&&now-lastPopupAt<4000)return;
+    lastPopupKey=p.info.key;lastPopupAt=now;
+    nativeEvent({event:'popup',popup:p.info});
+  }catch(e){}
+}
+function genericClosePopup(){try{var p=findPopup();if(!p||!p.close)return false;p.close.click();return true;}catch(e){return false;}}
+function closePopupSelectors(selectors){
+  try{
+    if(!Array.isArray(selectors))return false;
+    for(var i=0;i<selectors.length;i++){
+      var sel=String(selectors[i]||''); if(!validSelector(sel))continue;
+      var el=document.querySelector(sel); if(el&&visible(el)){el.click();return true;}
+    }
+  }catch(e){}
+  return false;
+}
 function defaultOk(){try{if(clickPlayBtn()){setTimeout(function(){try{var v=findVideo();if(v)MANUAL_PAUSE=v.paused;}catch(e){}},400);return true;}}catch(e){}return defaultToggle();}
 function playAll(){try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){(function(v){if(v.__tvHooked)return;v.__tvHooked=true;try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}try{v.addEventListener('canplay',function(){try{if(!MANUAL_PAUSE)v.play();}catch(e){}});}catch(e){}try{v.addEventListener('ended',function(){if(!CFG.autoNext)return;var now=Date.now();if(now-lastEndedAt<5000)return;lastEndedAt=now;nativeEvent({event:'ended'});},false);}catch(e){}attach(v);})(vs[i]);}}catch(e){}}
 function handleDom(op,args){
@@ -71,6 +136,9 @@ window.__tvPageAgent={
     try{
       if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
       if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'){finish(callId,handleVideo(op.substring(6),args));return;}
+      if(op==='popup.detect'){finish(callId,{val:detectPopup()});return;}
+      if(op==='popup.genericClose'){finish(callId,{val:genericClosePopup()});return;}
+      if(op==='popup.closeSelectors'){finish(callId,{val:closePopupSelectors(args.selectors)});return;}
       if(op==='default.ok'){finish(callId,{val:defaultOk()});return;}
       if(op==='default.play'){finish(callId,{val:defaultPlay()});return;}
       if(op==='default.pause'){finish(callId,{val:defaultPause()});return;}
@@ -93,8 +161,9 @@ window.__tvPageAgent={
   window.addEventListener('popstate',function(){setTimeout(reportRoute,0);});
   window.addEventListener('hashchange',function(){setTimeout(reportRoute,0);});
 })();
-setInterval(playAll,1500);
+setInterval(function(){playAll();reportPopup();},1500);
 playAll();
+setTimeout(reportPopup,1200);
 nativeEvent({event:'pageReady'});
 })();
 """;

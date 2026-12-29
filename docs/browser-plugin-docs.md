@@ -87,13 +87,14 @@ export async function channels(ctx, params) {
 | `remoteModules` | 否 | 远程 CDN 模块 `{url, sha256?}` 数组（≤50，仅 https .js/.mjs） |
 | `remoteCacheTtlSec` | 否 | 0..2592000，默认 86400；0=每次创建 context 重新下载 |
 | `catalogEffects` | 否 | 目录调用允许的页面副作用：`navigate/click/videoControl/episodes/qualities` |
+| `popupCloseSelectors` | 否 | 页面弹窗关闭按钮选择器数组（≤20）；声明后弹窗只按该列表关闭，不再走宿主通用兜底 |
 | `categories` | 否 | 一级分类 `{tag,name}`（≤64） |
 | `groups` | 是 | 二级分组（1..64） |
 | `files` | 否 | 插件包内文件相对路径列表（≤200），必须包含入口脚本及本地 import 模块 |
 
 ### 2.2 capabilities（Player 能力）
 
-`ok`、`play`、`pause`、`togglePlay`、`seek`、`next`、`prev`、`fullscreen`、`pickVideo`、`episodes`、`playEpisode`、`qualities`、`setQuality`、`onPageLoaded`。
+`ok`、`play`、`pause`、`togglePlay`、`seek`、`next`、`prev`、`fullscreen`、`pickVideo`、`episodes`、`playEpisode`、`qualities`、`setQuality`、`onPageLoaded`、`onPopup`。
 
 - 每个能力就是入口模块的**命名导出函数**：`export [async] function ok(ctx) {}`。
 - 声明但未实现：记 `declared-not-implemented` 调试事件，回退内核默认。
@@ -126,7 +127,33 @@ export async function <method>(ctx, params) { return { items: [...] }; }
 - 缓存文件 `filesDir/browser/cache/<pluginId>/<groupId>.json`，失败保留旧缓存。
 - `groupKey = pluginId + ":" + groupId`。
 
-### 2.5 多文件 / CDN 模块
+### 2.5 页面弹窗处理（可选）
+
+插件可按需接管页面弹窗；优先级与语义如下（不会叠加兜底）：
+
+1. **声明 `onPopup` 能力**：宿主检测到弹窗后只调用插件导出的 `export async function onPopup(ctx, info)`；插件失败/返回 `{action:'ignore'}` 时也**不会**回退通用关闭。
+2. **未声明 `onPopup`，但声明 `popupCloseSelectors`**：宿主只按该选择器数组点击关闭；失败也**不会**回退通用关闭。
+3. **两者都未声明**：宿主使用通用弹窗检测与关闭（`popup.genericClose`）。
+
+`onPopup` 参数 `info`：`{found,type:'login'|'vip'|'popup',text,closeFound,key}`。插件可通过 `ctx.dom` 自行关闭，例如：
+
+```js
+export async function onPopup(ctx, info) {
+  if (info.type === 'login' && /\/login/.test(ctx.env.pageUrl)) return { action: 'ignore' };
+  const btn = await ctx.dom.query('.bili-mini-close, .bili-mini-close-icon');
+  if (btn) { await ctx.dom.click(btn); return { action: 'dismiss' }; }
+  return { action: 'ignore' };
+}
+```
+
+`popupCloseSelectors` 示例：
+
+```json
+"popupCloseSelectors": [".bili-mini-close", ".bili-mini-close-icon"]
+```
+
+
+### 2.6 多文件 / CDN 模块
 
 - 入口和本地模块都是 ES Module；支持 `import`/`export ... from`/动态 `import()`。
 - 本地 import 只允许 `./`、`../`，规范化后必须在插件根目录内；只允许 `.js/.mjs`。

@@ -161,6 +161,9 @@ public class BrowserActivity extends Activity {
     private volatile String currentPluginId = "";
     private volatile ChannelItem currentChannel;
     private volatile boolean pageReady = false;
+    private volatile boolean popupBusy = false;
+    private volatile String lastPopupKey = "";
+    private volatile long lastPopupAt = 0;
     private volatile int pageEpoch = 0;
     private volatile QuickJsRuntimeHost qjsHost;
     private volatile PageAgentBridge pageBridge;
@@ -1944,8 +1947,83 @@ public class BrowserActivity extends Activity {
                     previousPageUrl = e.optString("prevUrl", currentPageUrl);
                     currentPageUrl = url;
                 }
+            } else if ("popup".equals(ev)) {
+                JSONObject info = e.optJSONObject("popup");
+                if (info != null) handlePopupEvent(info);
             }
         } catch (Exception ignored) { }
+    }
+
+    private static boolean jsonArrayContains(JSONArray arr, String value) {
+        if (arr == null) return false;
+        for (int i = 0; i < arr.length(); i++) if (value.equals(arr.optString(i))) return true;
+        return false;
+    }
+
+    /**
+     * 页面弹窗处理优先级（用户约定）：
+     * 1) 插件声明并实现 onPopup → 只交插件处理，不做通用兜底；
+     * 2) 否则插件声明 popupCloseSelectors → 只按该选择器列表关闭，不做通用兜底；
+     * 3) 两者都未声明 → 宿主通用弹窗检测与关闭。
+     */
+    private void handlePopupEvent(final JSONObject info) {
+        if (popupBusy) return;
+        final String key = info.optString("key", "");
+        long now = System.currentTimeMillis();
+        if (!key.isEmpty() && key.equals(lastPopupKey) && now - lastPopupAt < 8000L) return;
+        lastPopupKey = key;
+        lastPopupAt = now;
+        popupBusy = true;
+        final String pid = currentPluginId;
+        try {
+            JSONObject manifest = pluginStore == null ? null : pluginStore.getManifest(pid);
+            if (manifest != null && jsonArrayContains(manifest.optJSONArray("capabilities"), "onPopup") && qjsHost != null) {
+                // 声明了 onPopup 即由插件全权处理，失败也不回退通用
+                String args = "[" + info.toString() + "]";
+                qjsHost.callExport(pid, "onPopup", args, "player", "", "", "{}", 5000,
+                        new QuickJsRuntimeHost.Callback() {
+                            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                                popupBusy = false;
+                                Log.d(TAG, "onPopup 结果: ok=" + ok + " code=" + code + " payload=" + payloadJson);
+                                if (!ok) return;
+                                if (payloadJson != null && (payloadJson.contains("ignore") || payloadJson.contains("keep"))) return;
+                                retryPlayAfterPopup();
+                            }
+                        });
+                return;
+            }
+            JSONArray selectors = manifest == null ? null : manifest.optJSONArray("popupCloseSelectors");
+            if (selectors != null && selectors.length() > 0) {
+                JSONObject args = new JSONObject();
+                args.put("selectors", selectors);
+                JSONObject r = pageBridge == null ? null : pageBridge.callPage("popup.closeSelectors", args);
+                popupBusy = false;
+                boolean closed = r != null && r.optBoolean("ok", false) && r.optBoolean("result", false);
+                if (closed) retryPlayAfterPopup();
+                return;
+            }
+            // 未定义 onPopup / popupCloseSelectors：宿主通用兜底
+            JSONObject r = pageBridge == null ? null : pageBridge.callPage("popup.genericClose", new JSONObject());
+            popupBusy = false;
+            boolean closed = r != null && r.optBoolean("ok", false) && r.optBoolean("result", false);
+            if (closed) retryPlayAfterPopup();
+        } catch (Exception e) {
+            popupBusy = false;
+            Log.w(TAG, "处理页面弹窗失败", e);
+        }
+    }
+
+    private void retryPlayAfterPopup() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView == null) return;
+                webView.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (webView != null) invokeCapability("play", "[]");
+                    }
+                }, 500);
+            }
+        });
     }
 
     private JSONObject handlePageEpisodes(JSONObject args) throws Exception {

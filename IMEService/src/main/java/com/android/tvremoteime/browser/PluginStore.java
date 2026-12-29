@@ -57,7 +57,7 @@ public class PluginStore {
 
     private static final Set<String> CAPABILITIES = new HashSet<>(java.util.Arrays.asList(
             "ok", "play", "pause", "togglePlay", "seek", "next", "prev", "fullscreen",
-            "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded"));
+            "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded", "onPopup"));
     private static final Set<String> CATALOG_EFFECTS = new HashSet<>(java.util.Arrays.asList(
             "navigate", "click", "videoControl", "episodes", "qualities"));
 
@@ -558,6 +558,14 @@ public class PluginStore {
                 String c = caps.optString(i, "");
                 if (!CAPABILITIES.contains(c)) throw new IOException("未知能力：" + c);
                 capSet.add(c);
+            }
+        }
+        JSONArray popupSels = m.optJSONArray("popupCloseSelectors");
+        if (popupSels != null) {
+            if (popupSels.length() > 20) throw new IOException("popupCloseSelectors 过多");
+            for (int i = 0; i < popupSels.length(); i++) {
+                String sel = popupSels.optString(i, "");
+                if (sel.isEmpty() || !validSelector(sel)) throw new IOException("popupCloseSelectors 选择器无效");
             }
         }
         JSONArray methods = m.optJSONArray("methods");
