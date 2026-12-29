@@ -488,21 +488,38 @@ static int interrupt_handler(JSContext *ctx, void *opaque) {
     return now_ms() > q->deadline_ms ? 1 : 0;
 }
 
+static jmethodID get_required_method(JNIEnv *env, jclass c, const char *name, const char *sig) {
+    jmethodID id = (*env)->GetMethodID(env, c, name, sig);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        LOGW("nativeSetHost: missing host method %s%s\n", name, sig);
+        return NULL;
+    }
+    return id;
+}
+
 JNIEXPORT void JNICALL Java_com_android_tvremoteime_quickjs_QuickJsNative_nativeSetHost(
         JNIEnv *env, jclass cls, jobject host) {
     if (g_vm == NULL) (*env)->GetJavaVM(env, &g_vm);
     if (g_host) { (*env)->DeleteGlobalRef(env, g_host); g_host = NULL; }
     if (!host) return;
     g_host = (*env)->NewGlobalRef(env, host);
+    if (!g_host) return;
     jclass c = (*env)->GetObjectClass(env, host);
-    mid_host_call = (*env)->GetMethodID(env, c, "onHostCall", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-    mid_host_call_sync = (*env)->GetMethodID(env, c, "onHostCallSync", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-    mid_invocation_settled = (*env)->GetMethodID(env, c, "onInvocationSettled", "(ILjava/lang/String;ZLjava/lang/String;)V");
-    mid_timer_schedule = (*env)->GetMethodID(env, c, "onTimerSchedule", "(IJJZ)V");
-    mid_timer_cancel = (*env)->GetMethodID(env, c, "onTimerCancel", "(IJ)V");
-    mid_normalize_module = (*env)->GetMethodID(env, c, "normalizeModule", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-    mid_load_module = (*env)->GetMethodID(env, c, "loadModule", "(ILjava/lang/String;)Ljava/lang/String;");
+    mid_host_call = get_required_method(env, c, "onHostCall", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    mid_host_call_sync = get_required_method(env, c, "onHostCallSync", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    mid_invocation_settled = get_required_method(env, c, "onInvocationSettled", "(ILjava/lang/String;ZLjava/lang/String;)V");
+    mid_timer_schedule = get_required_method(env, c, "onTimerSchedule", "(IJJZ)V");
+    mid_timer_cancel = get_required_method(env, c, "onTimerCancel", "(IJ)V");
+    mid_normalize_module = get_required_method(env, c, "normalizeModule", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    mid_load_module = get_required_method(env, c, "loadModule", "(ILjava/lang/String;)Ljava/lang/String;");
     (*env)->DeleteLocalRef(env, c);
+    if (!mid_host_call || !mid_host_call_sync || !mid_invocation_settled || !mid_timer_schedule
+            || !mid_timer_cancel || !mid_normalize_module || !mid_load_module) {
+        (*env)->DeleteGlobalRef(env, g_host);
+        g_host = NULL;
+    }
 }
 
 JNIEXPORT jlong JNICALL Java_com_android_tvremoteime_quickjs_QuickJsNative_nativeCreateRuntime(

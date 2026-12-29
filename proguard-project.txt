@@ -117,3 +117,6 @@
 
 -keep class com.tencent.stat.** { *;}
 -keep class com.tencent.mid.** { *;}
+# QuickJS JNI：native 通过 GetMethodID 按名称回调 QuickJsRuntimeHost；native 方法/类名由 JNI 符号直接绑定
+-keep class com.android.tvremoteime.browser.QuickJsRuntimeHost { *; }
+-keep class com.android.tvremoteime.quickjs.QuickJsNative { *; }
