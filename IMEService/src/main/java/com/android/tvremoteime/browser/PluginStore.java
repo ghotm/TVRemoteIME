@@ -560,6 +560,11 @@ public class PluginStore {
                 capSet.add(c);
             }
         }
+        String nextMethod = m.optString("nextMethod", "").trim();
+        if (!nextMethod.isEmpty()) {
+            if (!nextMethod.matches("[A-Za-z_][A-Za-z0-9_]{0,63}")) throw new IOException("nextMethod 无效");
+            if (!capSet.contains(nextMethod)) throw new IOException("nextMethod 未在 capabilities 中声明：" + nextMethod);
+        }
         JSONArray popupSels = m.optJSONArray("popupCloseSelectors");
         if (popupSels != null) {
             if (popupSels.length() > 20) throw new IOException("popupCloseSelectors 过多");

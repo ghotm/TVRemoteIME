@@ -1045,6 +1045,7 @@ public class BrowserActivity extends Activity {
         ll.setOrientation(LinearLayout.HORIZONTAL);
         ll.setPadding(dp(12), dp(6), dp(12), dp(6));
         hsv.addView(ll, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView selectedView = null;
         for (int i = 0; i < labels.size(); i++) {
             final boolean sel = i == selectedIdx;
             TextView t = new TextView(this);
@@ -1059,6 +1060,19 @@ public class BrowserActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMargins(dp(4), 0, dp(4), 0);
             ll.addView(t, lp);
+            if (sel) selectedView = t;
+        }
+        final TextView ensureVisible = selectedView;
+        if (ensureVisible != null) {
+            hsv.post(new Runnable() {
+                @Override public void run() {
+                    if (hsv.getWidth() <= 0) return;
+                    int target = ensureVisible.getLeft() + ll.getLeft();
+                    int centered = target - (hsv.getWidth() - ensureVisible.getWidth()) / 2;
+                    if (centered < 0) centered = 0;
+                    hsv.smoothScrollTo(centered, 0);
+                }
+            });
         }
         hsv.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -1133,9 +1147,8 @@ public class BrowserActivity extends Activity {
         if (pos < 0) {
             nextPos = delta >= 0 ? 0 : f.size() - 1;
         } else {
-            nextPos = pos + delta;
-            if (nextPos < 0) nextPos = 0;
-            if (nextPos >= f.size()) nextPos = f.size() - 1;
+            nextPos = (pos + delta) % f.size();
+            if (nextPos < 0) nextPos += f.size();
         }
         drawerSelected = f.get(nextPos).intValue();
         updateDrawerHighlight();
@@ -2029,12 +2042,20 @@ public class BrowserActivity extends Activity {
         });
     }
 
-    /** 插件提供 episodes 但未同时提供 next/prev 时，不做列表推算，也不自动连播。 */
-    private boolean canAutoNext() {
+    /** 自动连播调用清单 nextMethod 指定的能力（默认 next）；实现 episodes 但未实现该方法时不自动连播。 */
+    private String resolveAutoNextMethod() {
         String pid = currentPluginId;
-        if (TextUtils.isEmpty(pid) || qjsHost == null) return true;
-        if (!qjsHost.hasCapability(pid, "episodes")) return true;
-        return qjsHost.hasCapability(pid, "next") && qjsHost.hasCapability(pid, "prev");
+        if (TextUtils.isEmpty(pid) || qjsHost == null) return "";
+        String method = "next";
+        try {
+            JSONObject m = pluginStore == null ? null : pluginStore.getManifest(pid);
+            if (m != null) {
+                String cfg = m.optString("nextMethod", "next").trim();
+                if (!cfg.isEmpty()) method = cfg;
+            }
+        } catch (Exception ignored) { }
+        if (qjsHost.hasCapability(pid, "episodes") && !qjsHost.hasCapability(pid, method)) return "";
+        return method;
     }
 
     private void handlePageEvent(String eventJson) {
@@ -2056,8 +2077,9 @@ public class BrowserActivity extends Activity {
                     out.put("state", e.optJSONObject("state") == null ? new JSONObject() : e.optJSONObject("state"));
                     qjsHost.deliverEvent(currentPluginId, out.toString());
                 }
-                if ("ended".equals(name) && autoNext && canAutoNext()) {
-                    invokeCapability("next", "[]");
+                if ("ended".equals(name) && autoNext) {
+                    String method = resolveAutoNextMethod();
+                    if (!method.isEmpty()) invokeCapability(method, "[]");
                 }
             } else if ("routeChange".equals(ev)) {
                 String url = e.optString("url", "");

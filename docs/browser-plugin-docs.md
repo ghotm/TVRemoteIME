@@ -88,6 +88,7 @@ export async function channels(ctx, params) {
 | `remoteCacheTtlSec` | 否 | 0..2592000，默认 86400；0=每次创建 context 重新下载 |
 | `catalogEffects` | 否 | 目录调用允许的页面副作用：`navigate/click/videoControl/episodes/qualities` |
 | `popupCloseSelectors` | 否 | 页面弹窗关闭按钮选择器数组（≤20）；声明后弹窗只按该列表关闭，不再走宿主通用兜底 |
+| `nextMethod` | 否 | 自动连播调用的能力名，默认 `next`；必须已在 `capabilities` 中声明；连续剧可按插件实现配置为 `prev` 等 |
 | `categories` | 否 | 一级分类 `{tag,name}`（≤64） |
 | `groups` | 是 | 二级分组（1..64） |
 | `files` | 否 | 插件包内文件相对路径列表（≤200），必须包含入口脚本及本地 import 模块 |
@@ -114,7 +115,7 @@ export async function <method>(ctx, params) { return { items: [...] }; }
 - 每项 `{name, url, loginUrl?, autoNextSelector?, site?}`；`url` 必须 http/https；重复 URL 会去重。
 - 任意非法项导致整次失败，不更新缓存。
 - 目录方法也可以调用 `ctx.dom/ctx.video` 读取当前同插件页面；无页面时页面类工具 reject `page-not-ready`。
-- 自动连播：插件实现 `episodes` 后，必须同时实现 `next` 与 `prev`，宿主才会在播放结束时调用 `next`；只在 `episodes` 中提供列表而未实现 `next/prev` 时不会自动连播，也不会按列表顺序推算。
+- 自动连播：插件实现 `episodes` 时，宿主在播放结束后按清单 `nextMethod`（默认 `next`）调用对应能力；只实现其中一个方法即可，缺少所配置的方法时不会自动连播，也不会按选集列表顺序推算。
 - 目录调用默认只读页面：`dom.query/queryAll/text/attr/wait` 与 `ctx.video()` 只读可用；`navigate`、`dom.click`、`video.play/pause/seek`、`episodes.set`、`qualities.set` 需要 `catalogEffects` 声明，否则 reject `not-allowed-in-catalog`。
 
 ### 2.4 groups（静态/动态二选一）
@@ -252,7 +253,7 @@ await res.text(); const data = await res.json();
 | `playEpisode` | 回退跳转 `ep.url`（仅 http/https 且声明域内，否则不跳并记事件） |
 | `setQuality` | 无默认（不猜清晰度） |
 
-自动播放：Page Agent 每 1.5s 扫描 video，非手动暂停时抵抗暂停；`ended` 且 `autoNext` 时调用 `next` 能力/默认。
+自动播放：Page Agent 每 1.5s 扫描 video，非手动暂停时抵抗暂停；`ended` 且 `autoNext` 时调用清单 `nextMethod` 指定的能力（默认 `next`）。
 
 ## 5. 声明域
 
