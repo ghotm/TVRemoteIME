@@ -1858,7 +1858,8 @@ public class BrowserActivity extends Activity {
     /** 全屏按钮候选选择器（含常见拼音类名 quanping，如优酷 kui-toplayer-quanping）。 */
     private static final String FS_BTN_SELECTOR =
             "[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[class*=quanping],[id*=quanping],"
-            + "[aria-label*=全屏],[title*=全屏]";
+            + "[aria-label*=全屏],[title*=全屏],"
+            + ".bpx-player-ctrl-full,.bilibili-player-video-btn-fullscreen";
 
     // ------------------------------------------------------------ 插件内核运行时（主页面）、沙箱 BOOTSTRAP（iframe）
 
