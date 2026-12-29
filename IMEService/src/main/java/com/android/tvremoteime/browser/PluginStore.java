@@ -108,7 +108,11 @@ public class PluginStore {
     }
 
     private static void atomicWrite(File target, byte[] data) throws IOException {
-        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
+            throw new IOException("无法创建目录：" + parent.getAbsolutePath());
+        }
+        File tmp = new File(parent, target.getName() + ".tmp");
         FileOutputStream out = new FileOutputStream(tmp);
         try { out.write(data); out.flush(); } finally { try { out.close(); } catch (IOException ignored) { } }
         if (!tmp.renameTo(target)) {
