@@ -114,6 +114,7 @@ export async function <method>(ctx, params) { return { items: [...] }; }
 - 每项 `{name, url, loginUrl?, autoNextSelector?, site?}`；`url` 必须 http/https；重复 URL 会去重。
 - 任意非法项导致整次失败，不更新缓存。
 - 目录方法也可以调用 `ctx.dom/ctx.video` 读取当前同插件页面；无页面时页面类工具 reject `page-not-ready`。
+- 自动连播：插件实现 `episodes` 后，必须同时实现 `next` 与 `prev`，宿主才会在播放结束时调用 `next`；只在 `episodes` 中提供列表而未实现 `next/prev` 时不会自动连播，也不会按列表顺序推算。
 - 目录调用默认只读页面：`dom.query/queryAll/text/attr/wait` 与 `ctx.video()` 只读可用；`navigate`、`dom.click`、`video.play/pause/seek`、`episodes.set`、`qualities.set` 需要 `catalogEffects` 声明，否则 reject `not-allowed-in-catalog`。
 
 ### 2.4 groups（静态/动态二选一）

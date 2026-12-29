@@ -2029,6 +2029,14 @@ public class BrowserActivity extends Activity {
         });
     }
 
+    /** 插件提供 episodes 但未同时提供 next/prev 时，不做列表推算，也不自动连播。 */
+    private boolean canAutoNext() {
+        String pid = currentPluginId;
+        if (TextUtils.isEmpty(pid) || qjsHost == null) return true;
+        if (!qjsHost.hasCapability(pid, "episodes")) return true;
+        return qjsHost.hasCapability(pid, "next") && qjsHost.hasCapability(pid, "prev");
+    }
+
     private void handlePageEvent(String eventJson) {
         try {
             JSONObject e = new JSONObject(eventJson == null ? "{}" : eventJson);
@@ -2048,7 +2056,7 @@ public class BrowserActivity extends Activity {
                     out.put("state", e.optJSONObject("state") == null ? new JSONObject() : e.optJSONObject("state"));
                     qjsHost.deliverEvent(currentPluginId, out.toString());
                 }
-                if ("ended".equals(name) && autoNext) {
+                if ("ended".equals(name) && autoNext && canAutoNext()) {
                     invokeCapability("next", "[]");
                 }
             } else if ("routeChange".equals(ev)) {
