@@ -92,6 +92,7 @@
       var debugLoading = ref(false);
       var debugError = ref('');
       var debugTimer = null;
+      var forceStopBusy = ref(false);
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -338,6 +339,17 @@
         api.post(api.urls.browserDebugClear, {}, { timeout: 15000 }).then(function (d) {
           if (d && isOk(d)) { debugLogs.value = []; api.toast.ok('调试日志已清理'); }
         });
+      }
+      function forceStopWebView() {
+        confirmBox('确定强制结束电视端当前网页视频 WebView 吗？正在播放的页面会被关闭。', '强制结束 WebView').then(function () {
+          forceStopBusy.value = true;
+          api.post(api.urls.browserWebviewForceStop, {}, { timeout: 15000 }).then(function (d) {
+            forceStopBusy.value = false;
+            if (!d) return;
+            if (isOk(d)) api.toast.ok(d.msg || '已强制结束 WebView');
+            else api.toast.err('结束失败：' + msgOf(d, '未知错误'));
+          });
+        }).catch(function () { });
       }
       function switchView(v) {
         view.value = v;
@@ -735,7 +747,8 @@
         installLocalZip: installLocalZip, installLocalUrl: installLocalUrl,
         // 清除登录态
         clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
-        debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug
+        debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug,
+        forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView
       };
     },
     template:
@@ -973,6 +986,12 @@
       '  </template>' +
 
       '  <template v-else-if="view === \'debug\'">' +
+      '    <tv-card title="WebView 控制" icon="Warning">' +
+      '      <p class="tv-hint-text">当电视端网页视频卡死或无响应时，可在这里强制销毁并关闭当前 WebView 页面。</p>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" type="danger" :loading="forceStopBusy" @click="forceStopWebView"><tv-icon name="Delete" :size="18"/> 强制结束 WebView</el-button>' +
+      '      </div>' +
+      '    </tv-card>' +
       '    <tv-card title="调试日志" icon="Warning">' +
       '      <div class="tv-row tv-row-gap tv-mb">' +
       '        <el-button size="large" :loading="debugLoading" @click="loadDebug">刷新</el-button>' +

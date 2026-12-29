@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.util.Log;
 import android.webkit.CookieManager;
 
+import com.android.tvremoteime.browser.BrowserActivity;
 import com.android.tvremoteime.browser.CatalogManager;
 import com.android.tvremoteime.browser.DebugLogStore;
 import com.android.tvremoteime.browser.PluginStore;
@@ -73,6 +74,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/cookieClear":
                 case "/browser/catalog/refresh":
                 case "/browser/debug/clear":
+                case "/browser/webview/forceStop":
                     return true;
             }
         }
@@ -130,6 +132,10 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/debug/clear":
                     DebugLogStore.getInstance().clear();
                     return jsonResponse(messageJson("ok", "日志已清理").toString());
+                case "/browser/webview/forceStop":
+                    return jsonResponse(BrowserActivity.forceFinishActive()
+                            ? messageJson("ok", "已强制结束 WebView").toString()
+                            : errorJson("当前没有打开的网页视频页面").toString());
                 default:
                     return jsonResponse(errorJson("未知接口"));
             }

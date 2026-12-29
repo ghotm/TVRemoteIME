@@ -41,6 +41,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.net.URL;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -65,6 +66,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class BrowserActivity extends Activity {
 
     private static final String TAG = "BrowserActivity";
+    private static volatile WeakReference<BrowserActivity> activeActivity;
     private static final int REQ_DRAWER_BG = 0xE6101A24;
     private static final int REQ_DRAWER_HIGHLIGHT = 0xFF1E88E5;
     private static final int REQ_DRAWER_ACCENT = 0xFF4FC3F7;
@@ -408,9 +410,42 @@ public class BrowserActivity extends Activity {
         }
     }
 
+    /** 调试页手动强制结束当前 WebView 页面；无活动页面时返回 false。 */
+    public static boolean forceFinishActive() {
+        WeakReference<BrowserActivity> ref = activeActivity;
+        final BrowserActivity a = ref == null ? null : ref.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+        a.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    a.pageReady = false;
+                    if (a.qjsHost != null) a.qjsHost.clearPageBridge(a.pageBridge);
+                    a.pageHeaderStore.clear();
+                    a.destroyWebViewNow();
+                } catch (Exception ignored) { }
+                try { a.finish(); } catch (Exception ignored) { }
+            }
+        });
+        return true;
+    }
+
+    private void destroyWebViewNow() {
+        try {
+            if (webView != null) {
+                try { webView.stopLoading(); } catch (Exception ignored) { }
+                if (webView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) webView.getParent()).removeView(webView);
+                }
+                webView.destroy();
+                webView = null;
+            }
+        } catch (Exception ignored) { }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeActivity = new WeakReference<>(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
 
@@ -2187,19 +2222,13 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        WeakReference<BrowserActivity> ref = activeActivity;
+        if (ref != null && ref.get() == this) activeActivity = null;
         try { pageReady = false; if (qjsHost != null) qjsHost.clearPageBridge(pageBridge); pageHeaderStore.clear(); } catch (Exception ignored) { }
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) { }
-        try {
-            if (webView != null) {
-                if (webView.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) webView.getParent()).removeView(webView);
-                }
-                webView.destroy();
-                webView = null;
-            }
-        } catch (Exception ignored) { }
+        destroyWebViewNow();
         super.onDestroy();
     }
 
