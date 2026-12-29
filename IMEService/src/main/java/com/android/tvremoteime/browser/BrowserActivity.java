@@ -405,18 +405,6 @@ public class BrowserActivity extends Activity {
         @Override public String pageHeader(String url, String name) { return pageHeaderStore.get(url, name); }
     }
 
-    private final class NativeTouchBridge {
-        @JavascriptInterface
-        public void fullscreen() {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    dispatchNativeTapOnFullscreenButton();
-                }
-            });
-        }
-    }
-
     /** 调试页手动强制结束当前 WebView 页面；无活动页面时返回 false。 */
     public static boolean forceFinishActive() {
         WeakReference<BrowserActivity> ref = activeActivity;
@@ -692,7 +680,6 @@ public class BrowserActivity extends Activity {
             }
         });
 
-        webView.addJavascriptInterface(new NativeTouchBridge(), "__tvNativeTouch");
         webView.addJavascriptInterface(new NativePageBridge(), "__tvNativePage");
         webView.setBackgroundColor(Color.BLACK);
         if (webView.getParent() instanceof ViewGroup) {
@@ -1783,83 +1770,29 @@ public class BrowserActivity extends Activity {
     private static String buildFullscreenEngineJs() {
         return "(function(){\n"
                 + "if(window.__tvFullscreenEngine){return;}window.__tvFullscreenEngine=true;\n"
-                + "var attempts=0,MAX_ATTEMPTS=12,EXITED=false,FS_CLICKED=false,CSS_FS=false,lastTry=0,FS_EXIT_INIT=false,NATIVE_TAPPED=false;\n"
-                + "function visible(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}catch(e){return false;}}\n"
-                + "function findVideo(){var vs=document.querySelectorAll('video');var best=null,area=0;for(var i=0;i<vs.length;i++){try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}return best;}\n"
-                + "function nativeFs(){try{var n=!!(document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement);if(n)FS_EXIT_INIT=true;return n;}catch(e){return false;}}\n"                + "function pageFullscreen(){try{var els=document.querySelectorAll('[aria-label*=退出全屏],[title*=退出全屏],[aria-label*=退出网页全屏],[title*=退出网页全屏]');for(var i=0;i<els.length;i++){if(visible(els[i]))return true;}var bs=['.bpx-player-ctrl-full','.bpx-player-ctrl-web'];for(var j=0;j<bs.length;j++){var b=document.querySelector(bs[j]);if(b){var h=((b.getAttribute('aria-label')||'')+(b.getAttribute('title')||''));if(/退出|exit/i.test(h))return true;}}}catch(e){}return false;}\n"
-                + "function findFullscreenBtn(){\n"
-                + "  try{var sel='" + FS_BTN_SELECTOR + "';var els=document.querySelectorAll(sel);var best=null,bestScore=-1;\n"
-                + "    for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var t=((el.innerText||el.textContent||'')+'').trim();if(t.length>8)continue;\n"
-                + "      var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+t);\n"
-                + "      if(/网页全屏|pagefullscreen|web\\s*full/i.test(hint))continue;\n"
-                + "      var score=1;if(/full/i.test(el.className||'')||/全屏/i.test(t))score=2;\n"
-                + "      if(score>bestScore){bestScore=score;best=el;}}\n"
-                + "    return best;}catch(e){return null;}\n"
-                + "}\n"
-                + "function requestFs(el){\n"
-                + "  try{if(el.requestFullscreen){var p=el.requestFullscreen();if(p&&p.catch)p.catch(function(){});return true;}\n"
-                + "    if(el.webkitRequestFullscreen){el.webkitRequestFullscreen();return true;}\n"
-                + "    if(el.webkitEnterFullscreen){el.webkitEnterFullscreen();return true;}}catch(e){}\n"
-                + "  return false;\n"
-                + "}\n"
-                + "function injectCss(){\n"
-                + "  if(document.getElementById('__tvfs_style'))return;\n"
-                + "  var st=document.createElement('style');st.id='__tvfs_style';\n"
-                + "  st.textContent='[data-tvfs=\"1\"]{position:fixed!important;z-index:2147483000!important;width:100vw!important;height:100vh!important;top:0!important;left:0!important;right:0!important;bottom:0!important;margin:0!important;background:#000!important;}'\n"
-                + "    +'[data-tvfs=\"1\"] video{width:100%!important;height:100%!important;object-fit:contain!important;}'\n"
-                + "    +'video::-webkit-media-controls{display:none!important;}video::-webkit-media-controls-enclosure{display:none!important;}video::-webkit-media-controls-panel{display:none!important;}video::-internal-media-controls-overlay-cast-button{display:none!important;}'\n"
-                + "    +'html[data-tvfs-html=\"1\"],html[data-tvfs-html=\"1\"] body{overflow:hidden!important;}'\n"
-                + "    +'[data-tvfs-hide=\"1\"]{display:none!important;}';\n"
-                + "  (document.head||document.documentElement).appendChild(st);\n"
-                + "}\n"
-                + "function cssExit(){try{var els=document.querySelectorAll('[data-tvfs]');for(var i=0;i<els.length;i++){var e=els[i];e.style.cssText=e.__tvfsOld||'';try{delete e.dataset.tvfs;}catch(x){}}var hs=document.querySelectorAll('[data-tvfs-hide]');for(var j=0;j<hs.length;j++){try{delete hs[j].dataset.tvfsHide;}catch(x2){}}try{delete document.documentElement.dataset.tvfsHtml;}catch(x3){}CSS_FS=false;return true;}catch(e){return false;}}\n"
-                + "function pickPlayerContainer(v){\n"
-                + "  try{var sels=['#_video_player','#bilibili-player-wrap','#player-container','#video','#mgtv-player-wrap','#ykPlayer','.txp_player','.txp_videos_container','.video-js','#player','.fs-video','.player','.player-wrap','.bpx-player-container','#bilibili-player'];\n"
-                + "    for(var i=0;i<sels.length;i++){try{var e=document.querySelector(sels[i]);if(e&&visible(e)&&e.contains(v))return e;}catch(x){}}\n"
-                + "    var p=v.parentElement;for(var k=0;k<6&&p&&p!==document.body;k++){var c=(p.className||'')+' '+(p.id||'');if(/player|video|bpx|txp|yk|container|wrap|stage/i.test(c))return p;p=p.parentElement;}\n"
-                + "  }catch(e){}\n"
-                + "  return v;\n"
-                + "}\n"
-                + "function cssFakeFullscreen(){\n"
-                + "  try{var v=findVideo();if(!v)return false;\n"
-                + "    injectCss();\n"
-                + "    var target=pickPlayerContainer(v);\n"
-                + "    if(target&&target!==document.body&&target!==document.documentElement){target.dataset.tvfs='1';target.__tvfsOld=target.getAttribute('style')||'';}\n"
-                + "    var hides=['.header_nav','.nav_wrapper_bg','.retrieve','.kj','.gwA18043_ind01','.bpx-player-sending-bar','.videoFull'];var tn=target;\n"
-                + "    for(var i=0;i<hides.length;i++){try{var hs=document.querySelectorAll(hides[i]);for(var j=0;j<hs.length;j++){if(tn&&hs[j].contains(tn))continue;hs[j].dataset.tvfsHide='1';}}catch(x){}}\n"
-                + "    document.documentElement.dataset.tvfsHtml='1';\n"
-                + "    CSS_FS=true;return true;}catch(e){return false;}\n"
-                + "}\n"
-                + "function tryFullscreen(){\n"
-                + "  if(EXITED||nativeFs()||pageFullscreen())return;\n"
-                + "  var now=Date.now();if(now-lastTry<1500&&attempts>0)return;lastTry=now;\n"
-                + "  var v=findVideo();if(!v)return;\n"
-                + "  if(!(v.readyState>=2)&&!(v.currentTime>0))return;\n"
-                + "  attempts++;\n"
-                + "  try{\n"
-                + "    if(!CSS_FS&&attempts>=2){cssFakeFullscreen();}\n"
-                + "    if(!FS_CLICKED&&!NATIVE_TAPPED){var btn=findFullscreenBtn();if(btn){FS_CLICKED=true;btn.click();return;}}\n"
-                + "    if(!FS_CLICKED&&!NATIVE_TAPPED&&window.__tvNativeTouch){NATIVE_TAPPED=true;window.__tvNativeTouch.fullscreen();return;}\n"
-                + "    if(nativeFs()||pageFullscreen())return;\n"
-                + "    if(!CSS_FS&&attempts>=4){cssFakeFullscreen();}\n"
-                + "    if(!nativeFs()&&attempts>=8&&!CSS_FS){requestFs(v);requestFs(document.documentElement);}\n"
-                + "    if(attempts>=MAX_ATTEMPTS&&!CSS_FS){cssFakeFullscreen();}\n"
-                + "    if(!nativeFs()&&!CSS_FS)setTimeout(function(){try{tick();}catch(e){}},2000);\n"
-                + "  }catch(e){}\n"
-                + "}\n"
-                + "function tick(){try{tryFullscreen();}catch(e){}}\n"
-                + "document.addEventListener('fullscreenchange',function(){var n=nativeFs();if(n){FS_EXIT_INIT=true;return;}if(FS_EXIT_INIT&&!CSS_FS){EXITED=true;FS_EXIT_INIT=false;}});\n"
+                + "var attempts=0,EXITED=false,CSS_FS=false,FS_VIDEO=null,lastTry=0,FS_ANCESTORS=[];\n"
+                + "function visible(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&s.opacity!=='0';}catch(e){return false;}}\n"
+                + "function collectVideos(root,out,shadowOnly){try{var vs=root.querySelectorAll('video');for(var i=0;i<vs.length;i++)out.push(vs[i]);}catch(e){}\n"
+                + "  try{var els=root.querySelectorAll('*');for(var j=0;j<els.length;j++){var sr=els[j].shadowRoot;if(sr)collectVideos(sr,out,true);}}catch(e2){}}\n"
+                + "function findVideo(){var vw=window.innerWidth||document.documentElement.clientWidth||1920;var vh=window.innerHeight||document.documentElement.clientHeight||1080;var vs=[];collectVideos(document,vs,false);var best=null,bestScore=0;for(var i=0;i<vs.length;i++){var v=vs[i];if(!visible(v))continue;try{var r=v.getBoundingClientRect();var iw=Math.max(0,Math.min(r.right,vw)-Math.max(r.left,0));var ih=Math.max(0,Math.min(r.bottom,vh)-Math.max(r.top,0));var vis=iw*ih;if(vis<=0)continue;var sc=vis+(r.width*r.height)/10000;if(sc>bestScore){bestScore=sc;best=v;}}catch(e){}}return best;}\n"
+                + "function nativeFs(){try{var n=!!(document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement);return n;}catch(e){return false;}}\n"
+                + "function injectCss(){if(document.getElementById('__tvfs_style'))return;var st=document.createElement('style');st.id='__tvfs_style';st.textContent='[data-tvfs=\"1\"]{position:fixed!important;z-index:2147483647!important;width:100vw!important;height:100vh!important;top:0!important;left:0!important;right:0!important;bottom:0!important;margin:0!important;background:#000!important;object-fit:contain!important;}'\n"
+                + "  +'video[data-tvfs=\"1\"]{width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;}'\n"
+                + "  +'html[data-tvfs-html=\"1\"],html[data-tvfs-html=\"1\"] body{overflow:hidden!important;}'\n"
+                + "  +'video::-webkit-media-controls{display:none!important;}video::-webkit-media-controls-enclosure{display:none!important;}video::-webkit-media-controls-panel{display:none!important;}';"
+                + "(document.head||document.documentElement).appendChild(st);}\n"
+                + "function flattenAncestors(v){try{var el=v.parentElement;while(el&&el!==document.documentElement){var saved={el:el,style:el.getAttribute('style')||''};FS_ANCESTORS.push(saved);var cs=getComputedStyle(el);if(cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');if(cs.filter&&cs.filter!=='none')el.style.setProperty('filter','none','important');if(cs.perspective&&cs.perspective!=='none')el.style.setProperty('perspective','none','important');if(cs.backdropFilter&&cs.backdropFilter!=='none')el.style.setProperty('backdrop-filter','none','important');if(cs.willChange&&cs.willChange!=='auto')el.style.setProperty('will-change','auto','important');el.style.setProperty('contain','none','important');el.style.setProperty('z-index','2147483647','important');if(cs.position==='static')el.style.setProperty('position','relative','important');el=el.parentElement;}}catch(e){}}\n"
+                + "function restoreAncestors(){try{for(var i=0;i<FS_ANCESTORS.length;i++){var x=FS_ANCESTORS[i];if(x.style)x.el.setAttribute('style',x.style);else x.el.removeAttribute('style');}}catch(e){}FS_ANCESTORS=[];}\n"
+                + "function cssFakeFullscreen(v){try{if(!v)return false;injectCss();if(v.dataset.tvfs!=='1'){v.__tvfsOld=v.getAttribute('style')||'';v.dataset.tvfs='1';}flattenAncestors(v);FS_VIDEO=v;document.documentElement.dataset.tvfsHtml='1';CSS_FS=true;return true;}catch(e){return false;}}\n"
+                + "function cssExit(){try{var els=document.querySelectorAll('[data-tvfs]');for(var i=0;i<els.length;i++){var e=els[i];e.style.cssText=e.__tvfsOld||'';try{delete e.dataset.tvfs;}catch(x){}}restoreAncestors();try{delete document.documentElement.dataset.tvfsHtml;}catch(x3){}CSS_FS=false;FS_VIDEO=null;return true;}catch(e){return false;}}\n"
+                + "function tryFullscreen(){if(EXITED||nativeFs()||CSS_FS)return;var now=Date.now();if(now-lastTry<1500&&attempts>0)return;lastTry=now;var v=findVideo();if(!v)return;if(!(v.readyState>=2)&&!(v.currentTime>0))return;attempts++;try{cssFakeFullscreen(v);}catch(e){}}\n"
+                + "function tick(){try{if(CSS_FS&&FS_VIDEO){var cur=findVideo();if(!document.contains(FS_VIDEO)||!visible(FS_VIDEO)||(cur&&cur!==FS_VIDEO)){cssExit();}}tryFullscreen();}catch(e){}}\n"
+                + "document.addEventListener('fullscreenchange',function(){if(!nativeFs()&&!CSS_FS)EXITED=true;});\n"
                 + "window.__tvFsExit=function(){EXITED=true;};\n"
-                + "window.__tvFullscreen={request:function(){EXITED=false;lastTry=0;attempts=0;FS_CLICKED=false;NATIVE_TAPPED=false;tick();},try:tick,exit:function(){var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(pageFullscreen()){try{var eb=document.querySelector('[aria-label*=退出全屏],[title*=退出全屏],[aria-label*=退出网页全屏],[title*=退出网页全屏],.bpx-player-ctrl-full,.bpx-player-ctrl-web');if(eb&&visible(eb)){eb.click();had=true;}}catch(e2){}}if(CSS_FS){had=cssExit()||had;}if(had)EXITED=true;return had;},isFull:function(){return nativeFs()||CSS_FS||pageFullscreen();}};\n"
+                + "window.__tvFullscreen={request:function(){EXITED=false;lastTry=0;attempts=0;if(CSS_FS)cssExit();tick();},try:tick,exit:function(){var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}if(had)EXITED=true;return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
                 + "setInterval(tick,1500);\n"
                 + "})();";
     }
-
-    /** 全屏按钮候选选择器（含常见拼音类名 quanping，如优酷 kui-toplayer-quanping）。 */
-    private static final String FS_BTN_SELECTOR =
-            "[class*=fullscreen],[id*=fullscreen],[class*=fullScreen],[id*=fullScreen],[class*=quanping],[id*=quanping],"
-            + "[aria-label*=全屏],[title*=全屏],"
-            + ".bpx-player-ctrl-full,.bilibili-player-video-btn-fullscreen";
 
     // ------------------------------------------------------------ 插件内核运行时（主页面）、沙箱 BOOTSTRAP（iframe）
 
@@ -2037,61 +1970,6 @@ public class BrowserActivity extends Activity {
         backPending = false;
         if (backProbeTimeout != null && root != null) root.removeCallbacks(backProbeTimeout);
         backProbeTimeout = null;
-    }
-
-    /**
-     * 用真实触摸事件点击页面上的全屏按钮（坐标由 JS 提供或按页面布局扫描）：
-     * 先尝试找顶部/底部控制栏区域中心点击，避免依赖元素精确坐标。
-     * 该路径在拿不到全屏按钮坐标时跳过（改为不发送，避免误触页面其它按钮）。
-     */
-    private void dispatchNativeTapOnFullscreenButton() {
-        if (webView == null) return;
-        try {
-            webView.evaluateJavascript(
-                    "(function(){try{var sel='" + FS_BTN_SELECTOR + "';var els=document.querySelectorAll(sel);"
-                            + "for(var i=0;i<els.length;i++){var el=els[i];var r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;"
-                            + "var s=getComputedStyle(el);if(s.display==='none'||s.visibility==='hidden')continue;"
-                            + "var hint=((el.getAttribute('aria-label')||'')+(el.getAttribute('title')||'')+(el.className||'')+' '+((el.innerText||'').trim()));"
-                            + "if(/网页全屏|pagefullscreen|web\\s*full/i.test(hint))continue;"
-                            + "return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});}return '';}catch(e){return '';}})()",
-                    value -> {
-                        if (value == null || value.isEmpty() || "null".equals(value)) return;
-                        try {
-                            String raw = value.trim();
-                            if (raw.startsWith("\"")) {
-                                raw = raw.substring(1, raw.length() - 1).replace("\\\"", "\"");
-                            }
-                            org.json.JSONObject o = new org.json.JSONObject(raw);
-                            float x = (float) o.optDouble("x", -1);
-                            float y = (float) o.optDouble("y", -1);
-                            if (x <= 0 || y <= 0) return;
-                            tapWebViewAt(x, y);
-                        } catch (Exception ignored) { }
-                    });
-        } catch (Exception ignored) { }
-    }
-
-    /** 在 WebView 指定 CSS 坐标处派发真实 DOWN/UP 触摸事件（isTrusted=true，授予 user activation）。 */
-    private void tapWebViewAt(float cssX, float cssY) {
-        if (webView == null) return;
-        try {
-            float scale = getResources().getDisplayMetrics().density;
-            if (scale <= 0.01f) scale = 1f;
-            long t = android.os.SystemClock.uptimeMillis();
-            android.view.MotionEvent down = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, cssX * scale, cssY * scale, 0);
-            final android.view.MotionEvent up = android.view.MotionEvent.obtain(t, t + 60, android.view.MotionEvent.ACTION_UP, cssX * scale, cssY * scale, 0);
-            webView.dispatchTouchEvent(down);
-            webView.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        if (webView != null) webView.dispatchTouchEvent(up);
-                    } catch (Exception ignored) { }
-                    try { up.recycle(); } catch (Exception ignored) { }
-                }
-            }, 60);
-            down.recycle();
-        } catch (Exception ignored) { }
     }
 
     private void invokeCapability(final String cap, final String argsJson) {
