@@ -201,7 +201,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - `categories`: ≤64 项 `{tag ≤64 非空, name ≤80}`；未声明分类的 group 用 `default`（显示名 default），未列出的 category 用 tag 作显示名并追加到已声明分类后。
   - `groups`: 必填 1..64；每项 `id` 同插件唯一（`^[a-z0-9][a-z0-9._-]{0,63}$`）、`name` 1..80、`category` 可空默认 `default`；**必须且只能二选一**：
     - 静态 `channels`: 数组 ≤3000（全插件合计）；每项 `name` 1..120、`url` http/https、`loginUrl` 可空 http/https、`autoNextSelector` 可空 ≤256 且通过选择器黑名单字符校验（禁 `" ' \ < > \r \n`，见 §4.2）、`site` 可空 ≤64；同组 URL 归一化去重；空数组允许。
-    - 动态 `provider`: `{method 必填且在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；同一 method 可被多个分组复用，由 params 区分（例如热门/最新/高分）；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
+    - 动态 `provider`: `{method 必填且在 catalog.methods 中, searchMethod 可空且必须在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；同一 method 可被多个分组复用，由 params 区分（例如热门/最新/高分）；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
   - `popupCloseSelectors`: 可选，≤20 个选择器字符串（同选择器黑名单校验）；与 `onPopup` 均为可选弹窗接管声明。
   - 旧字段（顶层 `channels`、`dynamicChannels`、`entrypoints`、`match`、`defaults`、频道项的 `options` 嵌套）一律不存在（无旧兼容；未知字段校验警告并忽略，不生效）。注意 `capabilities`、`domains` 是本版正式顶层字段。
 - **声明域（统一一套）**：所有静态 `groups[].channels[].url/loginUrl` 的 eTLD+1 ∪ 当前打开频道 URL/loginUrl 的 host 的 eTLD+1（动态频道打开时加入）∪ `domains[]`。页面技术与目录方法共用这套域：`ctx.http.request` Cookie 仅声明域附带、`ctx.navigate` 仅声明域目标、页面工具仅当前页面 host 命中声明域时生效（`out-of-scope` 否则）。动态频道的 API 域需在 `domains[]` 显式声明（未被打开的动态频道结果 host 不自动进入声明域）。匹配：host 等于域或是其子域；内置简化 PSL（后续可替换 Public Suffix List）。
@@ -268,7 +268,8 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 ### 6.2 Catalog 方法（同一 `script` 的目录方法，动态分组）
 
-- 导出方法签名 `export async function <method>(ctx, params)`，返回 `{items:[...]}`；`methods` 声明的方法才可被 `provider.method` 调用。
+- 导出方法签名 `export async function <method>(ctx, params)`，返回 `{items:[...]}`；`methods` 声明的方法才可被 `provider.method` 或 `provider.searchMethod` 调用。
+- 分组内搜索：`provider.searchMethod` 指向 `methods` 中的方法；宿主把 `provider.params` 与 `{keyword}` 合并后调用，结果按频道项规则校验但不写动态缓存。Web 分组页提供搜索输入，调用 `GET /browser/catalog/search`。
 - **`ctx` 就是 §6.1 的同一个统一 ctx**（同一对象、全套工具，不裁剪）：`ctx.env`（页面字段反映当前同插件页面，若已打开；`ctx.env` 每次调用获得独立 env facade：调用相关字段 `mode/method/group/params` 在调用创建时固定只读快照，页面字段由 getter 实时读取）、`ctx.http.request`（Cookie 按统一声明域）、`ctx.dom`/`ctx.video`/`ctx.navigate`/`ctx.episodes.set`/`ctx.qualities.set`、`ctx.storage`、`ctx.log` 全部可用。运行时按页面/域状态判定：
   - **目录调用默认只读页面**（见 §4.1）：`dom.query/queryAll/text/attr/wait` 与 `video` 只读可用；`navigate`/`dom.click`/`video.play/pause/seek`/`episodes.set`/`qualities.set` 默认 `not-allowed-in-catalog`，只有 `plugin.json.catalogEffects[]` 声明才允许；
   - 当前有同一插件的 BrowserActivity 页面且 Page Agent 就绪：目录方法可以读取/操作当前页面（如 `ctx.env.pageUrl/host`、`ctx.dom.*`、`ctx.video()`）后决定返回的频道列表（用户场景：先查看页面 xxx 内容再动态生成目录）。
@@ -310,7 +311,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - 有缓存且未过期：`now - fetchedAt <= ttlSec*1000`（TTL 内）→ **不刷**（无论 refreshOnOpen）；
   - 有缓存且已过期：`refreshOnOpen=true` → 刷；`refreshOnOpen=false` → 不自动刷（继续用旧缓存，只在手动/无缓存时刷）；
   - `ttlSec=0` 表示恒过期（即 0 永远满足过期条件，配合 refreshOnOpen 决定是否自动刷）。
-  - Web：点击二级分组页签时按上述判定，需要刷 → 显示加载态，调用 `POST /browser/catalog/refresh`，成功替换频道网格，失败保留旧缓存+错误条+重试按钮。Web 搜索只覆盖已加载的静态+缓存动态频道（不自动为搜索拉取所有分组）。
+  - Web：点击二级分组页签时按上述判定，需要刷 → 显示加载态，调用 `POST /browser/catalog/refresh`，成功替换频道网格，失败保留旧缓存+错误条+重试按钮。Web 顶部搜索只覆盖已加载的静态+缓存动态频道（不自动为搜索拉取所有分组）；分组内搜索在 `provider.searchMethod` 存在时显示搜索框，调用 `GET /browser/catalog/search`（不写缓存）。
   - TV：打开抽屉并选中分组/左右切到动态分组时按同一判定，需要刷 → 抽屉内显示「正在刷新…」占位行，后台调用同一个 CatalogManager；完成后 `rebuildDrawerPreserveSelection()` 刷新并保持当前分组页签/焦点；失败保留旧列表+错误提示行；切走/关闭后晚到结果只更新缓存不改变当前抽屉。
   - Web/TV 通知：Web/TV 通过轮询 `GET /browser/menu` 获取最新菜单；刷新中的 `fetching/stale/fetchedAt/lastError` 状态通过 `GET /browser/catalog/status` 获取（本版实现），不要求推送通道（Web 刷新接口直接返回新 items）。
 - `CatalogManager`（**进程单例**，QuickJsRuntimeHost/DebugLogStore 同为进程单例）：
@@ -322,6 +323,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - `POST /browser/catalog/refresh {pluginId, groupId, force?}` → `{code:'ok', groupId, items, fetchedAt, stale:false}` 或 `{code:'error', msg, code, stale, items?}`；Web 超时 ≥30s。
   - `GET /browser/menu` 已含 `dynamic/fetchedAt/stale/error/vods`。
   - `GET /browser/catalog/status?pluginId=&groupId=`（本版实现）：`{code:0, fetching, stale, fetchedAt, lastError}`。
+  - `GET /browser/catalog/search?pluginId=&groupId=&wd=`（本版实现）：`{code:'ok', pluginId, groupId, keyword, items}` 或 `{code:'error', msg, error?}`；仅 `provider.searchMethod` 非空的分组可搜索，不写动态缓存。
 - 动态频道打开：`/browser/open {url,name,pluginId,groupKey?}` → 与静态频道一致；BrowserActivity 按 `pluginId` 取插件 context（同一 ctx）执行页面能力，并在统一声明域加入该 URL 的 host。
 
 ## 8. 调试与源码定位

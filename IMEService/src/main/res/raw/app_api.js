@@ -192,7 +192,7 @@
       liveMerge: '/live/merge',
       browserMenu: '/browser/menu', browserOpen: '/browser/open', browserCookieClear: '/browser/cookieClear',
       browserPlugins: '/browser/plugins', browserRepos: '/browser/repos', browserInstallLocal: '/browser/installLocal',
-      browserCatalogRefresh: '/browser/catalog/refresh', browserCatalogStatus: '/browser/catalog/status',
+      browserCatalogRefresh: '/browser/catalog/refresh', browserCatalogStatus: '/browser/catalog/status', browserCatalogSearch: '/browser/catalog/search',
       browserDebug: '/browser/debug', browserDebugSource: '/browser/debug/source', browserDebugClear: '/browser/debug/clear',
       mouseStatus: '/mouse/status', mouseMove: '/mouse/move', mouseClick: '/mouse/click',
       mouseScroll: '/mouse/scroll', mouseSwipeUp: '/mouse/swipeup', mouseSwipeDown: '/mouse/swipedown',

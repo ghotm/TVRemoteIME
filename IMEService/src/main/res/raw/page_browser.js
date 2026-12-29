@@ -58,6 +58,11 @@
       var openBusy = ref(false);
       var groupRefreshing = ref(false);
       var groupRefreshError = ref('');
+      var groupSearch = ref('');
+      var groupSearchBusy = ref(false);
+      var groupSearchError = ref('');
+      var groupSearchItems = ref([]);
+      var groupSearchKeyword = ref('');
 
       // ---------- 插件管理状态
       var pluginsData = ref({ installed: [], repos: [], menu: null });
@@ -206,6 +211,7 @@
       function selectCategory(tag) {
         activeCat.value = tag;
         activeTag.value = '';
+        clearGroupSearch();
         var first = categoryGroups.value[0];
         if (first) activeTag.value = first.tag;
       }
@@ -247,8 +253,37 @@
       function selectTag(tag) {
         activeTag.value = tag;
         search.value = '';
+        clearGroupSearch();
         var g = activeGroup.value;
         if (g && shouldRefreshGroup(g)) refreshGroup(g, false);
+      }
+
+      function clearGroupSearch() {
+        groupSearch.value = '';
+        groupSearchItems.value = [];
+        groupSearchKeyword.value = '';
+        groupSearchError.value = '';
+        groupSearchBusy.value = false;
+      }
+
+      function doGroupSearch() {
+        var g = activeGroup.value;
+        if (!g || !g.searchable) return;
+        var kw = (groupSearch.value || '').trim();
+        if (!kw) { clearGroupSearch(); return; }
+        groupSearchBusy.value = true;
+        groupSearchError.value = '';
+        api.get(api.urls.browserCatalogSearch, {
+          pluginId: g.pluginId || '', groupId: g.groupId || '', wd: kw
+        }, { timeout: 40000, silent: true }).then(function (d) {
+          groupSearchBusy.value = false;
+          if (!d || (d.code !== 'ok' && d.code !== 0 && d.code !== '0')) {
+            groupSearchError.value = '搜索失败：' + msgOf(d, '未知错误');
+            return;
+          }
+          groupSearchItems.value = Array.isArray(d.items) ? d.items : [];
+          groupSearchKeyword.value = kw;
+        });
       }
 
       function openChannel(vod, group) {
@@ -680,7 +715,7 @@
         selectCategory: selectCategory, categoryName: categoryName, selectTag: selectTag,
         search: search, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
         autoNext: autoNext, toggleAutoNext: toggleAutoNext,
-        openBusy: openBusy, groupRefreshing: groupRefreshing, groupRefreshError: groupRefreshError, refreshGroup: refreshGroup, openChannel: openChannel, openLogin: openLogin, loadMenu: loadMenu,
+        openBusy: openBusy, groupRefreshing: groupRefreshing, groupRefreshError: groupRefreshError, refreshGroup: refreshGroup, openChannel: openChannel, openLogin: openLogin, loadMenu: loadMenu, groupSearch: groupSearch, groupSearchBusy: groupSearchBusy, groupSearchError: groupSearchError, groupSearchItems: groupSearchItems, groupSearchKeyword: groupSearchKeyword, doGroupSearch: doGroupSearch, clearGroupSearch: clearGroupSearch,
         // 插件管理
         pluginsData: pluginsData, pluginsLoaded: pluginsLoaded, pluginsLoading: pluginsLoading, pluginsError: pluginsError,
         loadPlugins: loadPlugins, installedPlugins: installedPlugins, catalogRepos: catalogRepos,
@@ -758,15 +793,22 @@
       '            <template v-if="activeGroup">' +
       '              <div class="tv-browser-channels-head">{{ activeGroup.name }}<span class="tv-hint-text"> · {{ (activeGroup.vods || []).length }} 个频道</span><button v-if="activeGroup.dynamic" type="button" class="tv-browser-refresh" :disabled="groupRefreshing" @click="refreshGroup(activeGroup, true)">{{ groupRefreshing ? "刷新中…" : "刷新" }}</button></div>' +
               '              <div v-if="groupRefreshError" class="tv-browser-group-error">{{ groupRefreshError }}</div>' +
-      '              <div v-if="(activeGroup.vods || []).length" class="tv-browser-grid">' +
-      '                <div v-for="(v, i) in (activeGroup.vods || [])" :key="activeGroup.tag + \'-\' + i" class="tv-browser-chip">' +
+      '              <div v-if="activeGroup.searchable" class="tv-row tv-row-gap tv-browser-group-search">' +
+      '                <el-input v-model="groupSearch" size="large" clearable placeholder="在本分组内搜索（插件向站点发起搜索）" @keyup.enter="doGroupSearch"/>' +
+      '                <el-button size="large" :loading="groupSearchBusy" @click="doGroupSearch">搜索</el-button>' +
+      '                <el-button v-if="groupSearchKeyword" size="large" @click="clearGroupSearch">返回分组</el-button>' +
+      '              </div>' +
+      '              <div v-if="groupSearchError" class="tv-browser-group-error">{{ groupSearchError }}</div>' +
+      '              <div v-if="groupSearchKeyword" class="tv-hint-text">搜索“{{ groupSearchKeyword }}”：{{ groupSearchItems.length }} 条结果</div>' +
+      '              <div v-if="(groupSearchKeyword ? groupSearchItems : (activeGroup.vods || [])).length" class="tv-browser-grid">' +
+      '                <div v-for="(v, i) in (groupSearchKeyword ? groupSearchItems : (activeGroup.vods || []))" :key="activeGroup.tag + \'-\' + i" class="tv-browser-chip">' +
       '                  <button type="button" class="tv-browser-btn" :title="v.url" :disabled="openBusy" @click="openChannel(v, activeGroup)">' +
       '                    <span class="tv-browser-name">{{ v.name }}</span>' +
       '                  </button>' +
       '                  <button v-if="v.loginUrl" type="button" class="tv-browser-login" title="在电视上打开登录页扫码登录" @click="openLogin(v, activeGroup)"><tv-icon name="Key" :size="16"/> 登录</button>' +
       '                </div>' +
       '              </div>' +
-      '              <div v-else class="tv-hint-text">该分组暂无频道</div>' +
+      '              <div v-else class="tv-hint-text">{{ groupSearchKeyword ? "没有搜索到匹配的影片" : "该分组暂无频道" }}</div>' +
       '            </template>' +
       '          </div>' +
       '        </div>' +

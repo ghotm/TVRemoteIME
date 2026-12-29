@@ -57,6 +57,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/plugins":
                 case "/browser/repos":
                 case "/browser/catalog/status":
+                case "/browser/catalog/search":
                 case "/browser/debug":
                 case "/browser/debug/source":
                     return true;
@@ -95,6 +96,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                         cm.init(context);
                         return jsonResponse(cm.getStatus(context, params.get("pluginId"), params.get("groupId")).toString());
                     }
+                    case "/browser/catalog/search":
+                        return jsonResponse(handleCatalogSearch(params));
                     case "/browser/debug": {
                         long since = parseLong(params.get("since"), 0);
                         int limit = (int) parseLong(params.get("limit"), 200);
@@ -330,6 +333,32 @@ public class BrowserRequestProcesser implements RequestProcesser {
 
     private static long parseLong(String s, long def) {
         try { return s == null ? def : Long.parseLong(s.trim()); } catch (Exception e) { return def; }
+    }
+
+    private String handleCatalogSearch(Map<String, String> params) throws Exception {
+        final String pluginId = params.get("pluginId") == null ? "" : params.get("pluginId").trim();
+        final String groupId = params.get("groupId") == null ? "" : params.get("groupId").trim();
+        String wd = params.get("wd");
+        if (wd == null) wd = params.get("keyword");
+        final String keyword = wd == null ? "" : wd.trim();
+        if (pluginId.isEmpty() || groupId.isEmpty()) return errorJson("缺少插件或分组标识").toString();
+        if (keyword.isEmpty()) return errorJson("请输入搜索关键词").toString();
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final JSONObject[] result = new JSONObject[1];
+        CatalogManager.getInstance().init(context);
+        CatalogManager.getInstance().search(context, pluginId, groupId, keyword, new QuickJsRuntimeHost.Callback() {
+            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                try {
+                    result[0] = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                } catch (Exception e) {
+                    try { result[0] = errorJson(message == null ? "搜索失败" : message); } catch (Exception ignored) { }
+                }
+                latch.countDown();
+            }
+        });
+        latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
+        if (result[0] == null) return errorJson("搜索超时").toString();
+        return result[0].toString();
     }
 
     private String handleCatalogRefresh(Map<String, String> params) throws Exception {

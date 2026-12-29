@@ -122,7 +122,8 @@ export async function <method>(ctx, params) { return { items: [...] }; }
 - `name`：1..80。
 - `category`：缺省 `default`。
 - 静态分组：`channels` 数组；频道项 `{name,url,loginUrl?,autoNextSelector?,site?}`。
-- 动态分组：`provider: {method, params?}`；`ttlSec` 默认 300（0=恒过期）；`refreshOnOpen` 默认 true。
+- 动态分组：`provider: {method, searchMethod?, params?}`；`ttlSec` 默认 300（0=恒过期）；`refreshOnOpen` 默认 true。
+- 分组内搜索：声明 `provider.searchMethod`（必须是 `methods` 中的方法）后，Web 分组页显示搜索框，调用 `GET /browser/catalog/search?pluginId=&groupId=&wd=`，宿主以 `params = provider.params + {keyword}` 调用 `searchMethod`，返回 `{items}`（不写动态缓存，≤500 项、总 JSON ≤2MB）。未声明则分组不可搜索。
 - 动态刷新真值表（Web/TV 共用）：手动刷新必刷；无缓存必刷；`stale=true` 按过期处理；TTL 内不刷；过期时 `refreshOnOpen=true` 才自动刷；`ttlSec=0` 恒过期。
 - 缓存文件 `filesDir/browser/cache/<pluginId>/<groupId>.json`，失败保留旧缓存。
 - `groupKey = pluginId + ":" + groupId`。

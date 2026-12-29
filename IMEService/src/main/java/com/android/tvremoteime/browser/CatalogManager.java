@@ -124,6 +124,59 @@ public final class CatalogManager {
                 });
     }
 
+    /** 动态分组内搜索：调用 provider.searchMethod，不写动态缓存；结果按频道项规则校验。 */
+    public void search(Context context, final String pluginId, final String groupId,
+                       final String keyword, final QuickJsRuntimeHost.Callback callback) {
+        ensureInit(context);
+        final JSONObject group = findGroup(pluginId, groupId);
+        if (group == null) { callback.onResult(false, "", "method-not-found", "分组不存在", ""); return; }
+        JSONObject provider = group.optJSONObject("provider");
+        if (provider == null) { callback.onResult(false, "", "method-not-found", "静态分组不支持搜索", ""); return; }
+        final String method = provider.optString("searchMethod", "");
+        if (method.isEmpty()) { callback.onResult(false, "", "method-not-found", "该分组未配置搜索方法", ""); return; }
+        final String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) { callback.onResult(false, "", "invalid-args", "请输入搜索关键词", ""); return; }
+        JSONObject params = new JSONObject();
+        JSONObject base = provider.optJSONObject("params");
+        if (base != null) {
+            java.util.Iterator<String> it = base.keys();
+            while (it.hasNext()) { String k = it.next(); try { params.put(k, base.opt(k)); } catch (JSONException ignored) { } }
+        }
+        try { params.put("keyword", kw); } catch (JSONException ignored) { }
+        final String paramsJson = params.toString();
+        host.callExport(pluginId, method, "[" + paramsJson + "]", "catalog", method, pluginId + ":" + groupId,
+                paramsJson, 15000, new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        JSONObject out = new JSONObject();
+                        if (ok) {
+                            try {
+                                JSONObject r = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                                JSONArray items = r.optJSONArray("items");
+                                if (items == null) throw new IllegalArgumentException("invalid-result");
+                                if (items.length() > 500) throw new IllegalArgumentException("too-many-items");
+                                JSONArray clean = validateItems(items);
+                                out.put("code", "ok");
+                                out.put("pluginId", pluginId);
+                                out.put("groupId", groupId);
+                                out.put("keyword", kw);
+                                out.put("items", clean);
+                                callback.onResult(true, out.toString(), "", "", "");
+                            } catch (Exception e) {
+                                try { out.put("code", "error"); out.put("msg", e.getMessage() == null ? "搜索结果无效" : e.getMessage()); } catch (JSONException ignored) { }
+                                callback.onResult(true, out.toString(), "", "", "");
+                            }
+                        } else {
+                            try {
+                                out.put("code", "error");
+                                out.put("msg", message == null || message.isEmpty() ? "搜索失败" : message);
+                                out.put("error", code == null ? "plugin-error" : code);
+                            } catch (JSONException ignored) { }
+                            callback.onResult(true, out.toString(), "", "", "");
+                        }
+                    }
+                });
+    }
+
     private void finishRefresh(String pluginId, String groupId, String key, boolean ok,
                                String payloadJson, String code, String message, QuickJsRuntimeHost.Callback callback) {
         JSONObject state;

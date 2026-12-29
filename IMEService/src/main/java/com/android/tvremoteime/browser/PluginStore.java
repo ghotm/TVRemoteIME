@@ -665,6 +665,10 @@ public class PluginStore {
             } else {
                 String method = provider.optString("method", "");
                 if (!methodSet.contains(method)) throw new IOException("provider.method 未在 methods 中声明：" + method);
+                String searchMethod = provider.optString("searchMethod", "");
+                if (!searchMethod.isEmpty() && !methodSet.contains(searchMethod)) {
+                    throw new IOException("provider.searchMethod 未在 methods 中声明：" + searchMethod);
+                }
                 if (provider.has("params")) {
                     Object p = provider.opt("params");
                     if (p != null && p.toString().length() > 8 * 1024) throw new IOException("provider.params 过大");
@@ -1314,8 +1318,10 @@ public class PluginStore {
                     groupOut.put("categoryName", catNames.get(cat));
                     groupOut.put("pluginId", pid);
                     groupOut.put("pluginName", pname);
-                    boolean dynamic = g.optJSONObject("provider") != null;
+                    JSONObject providerForMenu = g.optJSONObject("provider");
+                    boolean dynamic = providerForMenu != null;
                     groupOut.put("dynamic", dynamic);
+                    groupOut.put("searchable", dynamic && !providerForMenu.optString("searchMethod", "").isEmpty());
                     groupOut.put("ttlSec", g.optInt("ttlSec", 300));
                     groupOut.put("refreshOnOpen", g.optBoolean("refreshOnOpen", true));
                     JSONArray vods = new JSONArray();
