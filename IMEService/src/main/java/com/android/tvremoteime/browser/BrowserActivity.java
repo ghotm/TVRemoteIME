@@ -209,6 +209,9 @@ public class BrowserActivity extends Activity {
     private boolean backPending = false;
     private int backProbeSeq = 0;
     private Runnable backProbeTimeout;
+    /** 切台/返回后的导航看门狗：若 WebView 无响应导致新地址迟迟不开始加载，则重建 WebView。 */
+    private int navWatchSeq = 0;
+    private Runnable navWatchTimeout;
 
     private static final class ChannelItem {
         String name;
@@ -567,6 +570,8 @@ public class BrowserActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (url != null) pageHeaderStore.resetForPage(url);
+                pageReady = false;
+                cancelNavWatchdog();
             }
 
             @Override
@@ -581,12 +586,14 @@ public class BrowserActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                cancelNavWatchdog();
                 injectPageScripts(url);
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 Log.w(TAG, "WebView 渲染进程崩溃，重建页面");
+                cancelNavWatchdog();
                 rebuildWebView();
                 return true;
             }
@@ -604,6 +611,7 @@ public class BrowserActivity extends Activity {
 
     /** WebView 渲染进程崩溃后销毁重建，避免宿主 IME 进程被系统连带杀掉。 */
     private void rebuildWebView() {
+        cancelNavWatchdog();
         try {
             if (webView != null) {
                 if (webView.getParent() instanceof ViewGroup) {
@@ -1360,8 +1368,32 @@ public class BrowserActivity extends Activity {
         previousPageUrl = TextUtils.isEmpty(outgoingPage) ? "" : outgoingPage;
         currentPageUrl = "";
         if (webView != null) {
+            armNavWatchdog();
             webView.loadUrl(url);
         }
+    }
+
+    /** 发起导航后 3 秒仍未进入 onPageStarted，说明 WebView 无响应，重建后重新加载当前地址。 */
+    private void armNavWatchdog() {
+        if (root == null) return;
+        cancelNavWatchdog();
+        final int seq = ++navWatchSeq;
+        navWatchTimeout = new Runnable() {
+            @Override public void run() {
+                if (seq != navWatchSeq) return;
+                navWatchSeq++;
+                navWatchTimeout = null;
+                Log.w(TAG, "WebView 导航无响应，重建 WebView 并重新加载：" + currentUrl);
+                rebuildWebView();
+            }
+        };
+        root.postDelayed(navWatchTimeout, 3000);
+    }
+
+    private void cancelNavWatchdog() {
+        navWatchSeq++;
+        if (navWatchTimeout != null && root != null) root.removeCallbacks(navWatchTimeout);
+        navWatchTimeout = null;
     }
 
     private void navigateBack() {
@@ -1381,6 +1413,7 @@ public class BrowserActivity extends Activity {
             currentName = ch != null ? ch.name : "";
             currentPageUrl = "";
             if (webView != null) {
+                armNavWatchdog();
                 webView.loadUrl(back.url);
             }
             return;
