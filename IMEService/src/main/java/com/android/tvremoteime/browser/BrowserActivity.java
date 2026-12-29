@@ -941,7 +941,12 @@ public class BrowserActivity extends Activity {
             View v = drawerViews.get(i);
             DrawerRow r = drawerRows.get(i);
             boolean selected = i == drawerSelected && r.type != DrawerRow.TYPE_HEADER;
-            v.setBackgroundColor(selected ? REQ_DRAWER_HIGHLIGHT : Color.TRANSPARENT);
+            if (r.type == DrawerRow.TYPE_CAT_TAB || r.type == DrawerRow.TYPE_GROUP_TAB) {
+                // 页签行只用浅色表示当前聚焦行，选中页签本身仍用蓝色高亮，避免蓝底叠蓝底看不见
+                v.setBackgroundColor(selected ? 0x33FFFFFF : Color.TRANSPARENT);
+            } else {
+                v.setBackgroundColor(selected ? REQ_DRAWER_HIGHLIGHT : Color.TRANSPARENT);
+            }
             if (v instanceof TextView && r.type == DrawerRow.TYPE_QUALITY) {
                 ((TextView) v).setTextColor(r.index == currentQualityIndex ? REQ_DRAWER_ACCENT : Color.WHITE);
             }
@@ -951,9 +956,17 @@ public class BrowserActivity extends Activity {
             drawerScroll.post(new Runnable() {
                 @Override
                 public void run() {
-                    try {
-                        drawerScroll.requestChildFocus(target, target);
-                    } catch (Exception ignored) { }
+                    if (target.getParent() == null) return;
+                    int viewH = drawerScroll.getHeight();
+                    if (viewH <= 0) return;
+                    int scrollY = drawerScroll.getScrollY();
+                    int top = target.getTop();
+                    int bottom = top + target.getHeight();
+                    int margin = dp(18);
+                    int desired = scrollY;
+                    if (top < scrollY + margin) desired = Math.max(0, top - margin);
+                    else if (bottom > scrollY + viewH - margin) desired = bottom - viewH + margin;
+                    if (desired != scrollY) drawerScroll.smoothScrollTo(0, desired);
                 }
             });
         }
