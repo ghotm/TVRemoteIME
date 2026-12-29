@@ -961,7 +961,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                 headers.put(k, v);
             }
         }
-        applyPageHeaders(entry, url, opts, headers);
+        applyPageHeaders(entry, url, args, opts, headers);
         if (!allowRequest(entry.pluginId)) throw new HostError("rate-limited", "请求过于频繁");
         JSONObject out = new JSONObject();
         try {
@@ -1019,13 +1019,20 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         return out;
     }
 
-    /** 仅显式 pageHeaders 才从当前页面同站记录器附加请求头；不返回给插件 JS、不写日志。 */
-    private void applyPageHeaders(ContextEntry entry, String url, JSONObject opts, Map<String, String> headers) {
+    /** 仅显式 pageHeaders 才从当前页面同站记录器附加请求头；不返回给插件 JS；找不到时记警告日志。 */
+    private void applyPageHeaders(ContextEntry entry, String url, JSONObject args, JSONObject opts, Map<String, String> headers) {
         JSONArray arr = opts.optJSONArray("pageHeaders");
         if (arr == null || arr.length() == 0) return;
+        String mode = args != null ? args.optString("__mode", "player") : "player";
         PageAgentBridge pb = pageBridge;
-        if (pb == null || !entry.pluginId.equals(pb.currentPluginId())) return;
-        if (!isDeclaredDomain(entry, url)) return;
+        if (pb == null || !entry.pluginId.equals(pb.currentPluginId())) {
+            warnPageHeaders(entry, mode, "pageHeaders 被跳过（当前没有同插件页面）：" + arr.toString());
+            return;
+        }
+        if (!isDeclaredDomain(entry, url)) {
+            warnPageHeaders(entry, mode, "pageHeaders 被跳过（目标不在插件声明域）：" + hostOf(url));
+            return;
+        }
         JSONObject env = pageEnv();
         String pageHost = env.optString("host", "");
         if (pageHost.isEmpty()) {
@@ -1036,14 +1043,20 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         if (pageHost.isEmpty() || targetHost.isEmpty()) return;
         String a = BrowserActivity.etldPlusOne(pageHost);
         String b = BrowserActivity.etldPlusOne(targetHost);
-        if (a.isEmpty() || !a.equals(b)) return;
+        if (a.isEmpty() || !a.equals(b)) {
+            warnPageHeaders(entry, mode, "pageHeaders 被同站限制跳过（页面 " + pageHost + " -> 请求 " + targetHost + "）");
+            return;
+        }
         for (int i = 0; i < arr.length(); i++) {
             String name = arr.optString(i, "").trim();
             if (name.isEmpty() || name.length() > 128) continue;
             String lower = name.toLowerCase(Locale.ROOT);
             if (lower.equals("host") || lower.equals("content-length") || lower.equals("connection")
                     || lower.equals("upgrade") || lower.equals("transfer-encoding")
-                    || lower.equals("accept-encoding")) continue;
+                    || lower.equals("accept-encoding")) {
+                warnPageHeaders(entry, mode, "pageHeaders 不允许透传该头，已跳过：" + name);
+                continue;
+            }
             if (hasHeader(headers, name)) continue;
             String val = null;
             try { val = pb.pageHeader(url, name); } catch (Exception ignored) { }
@@ -1053,10 +1066,21 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                     if (ck != null && !ck.isEmpty()) val = ck;
                 } catch (Exception ignored) { }
             }
-            if (val == null || val.isEmpty() || val.length() > 8192) continue;
-            if (val.indexOf('\r') >= 0 || val.indexOf('\n') >= 0) continue;
+            if (val == null || val.isEmpty() || val.length() > 8192) {
+                warnPageHeaders(entry, mode, "pageHeaders 未在记录器中找到该头，已跳过：" + name + "（目标 " + targetHost + "）");
+                continue;
+            }
+            if (val.indexOf('\r') >= 0 || val.indexOf('\n') >= 0) {
+                warnPageHeaders(entry, mode, "pageHeaders 值含非法换行，已跳过：" + name);
+                continue;
+            }
             headers.put(name, val);
         }
+    }
+
+    private void warnPageHeaders(ContextEntry entry, String mode, String message) {
+        debugLog.add(entry.pluginId, mode == null || mode.isEmpty() ? "player" : mode,
+                "http", "page-header-warning", "page-header-missing", message, "", "");
     }
 
     private static boolean hasHeader(Map<String, String> headers, String name) {

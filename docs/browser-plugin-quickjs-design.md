@@ -286,7 +286,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - 传输规则：
   - GET/HEAD：HttpFetcher（仅 http/https；SSRF 公网地址校验每跳重定向；IDN；gzip；跨 host 重定向剥离 Cookie/Authorization/Proxy-Authorization）；HEAD 返回真实状态码与空 body。
   - 非 GET：HttpURLConnection（不自动跟随重定向；200..399 为 `ok:true`，其它 `ok:false`+`error:"HTTP <status>"`；目标必须公网 http/https；请求体 ≤4MB、响应 ≤8MB；不返回响应头）。
-  - Cookie/页面头：仅当 `opts.pageHeaders` 显式列出、目标与当前页面同站（eTLD+1）且均在声明域内时，才从页面请求头记录器（cookie 可回退 CookieManager）附加；否则不带。插件不能直设 Cookie 头，也无法读取记录器。
+  - Cookie/页面头：仅当 `opts.pageHeaders` 显式列出、目标与当前页面同站（eTLD+1）且均在声明域内时，才从页面请求头记录器（cookie 可回退 CookieManager）附加；否则不带并写 `page-header-missing` 警告日志（只含头名/目标 host）。插件不能直设 Cookie 头，也无法读取记录器。
   - 限流：全局并发 ≤4，每插件 ≤30 次/分钟（超限 `rate-limited`）。**`ctx.http.request` Promise 总是 resolve 响应对象** `{ok,status,body,error,code,text(),json()}`：网络失败/超时/限流/非 2xx 时 `ok:false` + `error`/`code`；`json()` 解析失败 reject `invalid-json`（不再写「或 reject，由宿主决定」）。
   - 重定向最多 5 跳；SSRF 检查与当前项目 HttpFetcher 规则一致（私网/环回/链路本地/CGNAT/IPv6 ULA/映射）；DNS rebinding 残余风险声明。
 - 日志脱敏：只记录脱敏 URL（scheme+host+path，去 userinfo/query/fragment）、method、status、耗时、响应大小；不记录 Cookie/Authorization/请求响应体。

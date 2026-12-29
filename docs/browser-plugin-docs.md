@@ -218,7 +218,7 @@ await res.text(); const data = await res.json();
 
 - `method` 白名单 `GET/HEAD/POST/PUT/DELETE/PATCH`；`timeout` 1000..60000。
 - `headers` ≤64 项，禁止 CRLF 与 `host/content-length/connection/upgrade/transfer-encoding/cookie`。
-- `pageHeaders`（可选数组）：显式声明要从当前 WebView 页面请求头记录器附加的请求头名，默认**不附带任何页面头**；仅当当前插件页面与请求 URL 同站（eTLD+1）、两者都在声明域内、且记录器中有该头时才附加；没有就跳过。`cookie` 可从 CookieManager 补充（同样仅同站）；插件无法直接读取 Cookie 值。
+- `pageHeaders`（可选数组）：显式声明要从当前 WebView 页面请求头记录器附加的请求头名，默认**不附带任何页面头**；仅当当前插件页面与请求 URL 同站（eTLD+1）、两者都在声明域内、且记录器中有该头时才附加；没有就跳过并写入一条 `page-header-missing` 警告调试日志（只含头名/目标 host，不含值/Cookie）。`cookie` 可从 CookieManager 补充（同样仅同站）；插件无法直接读取 Cookie 值。
 - 页面请求头记录器只在内存中保存当前页面同站请求头（按 host 细分并带同站回退），页面整页导航、SPA 路由变化、频道切换时整体替换；不落盘、不记录到调试日志。
 - 限流：全局并发 ≤4、每插件 ≤30 次/分钟；超限 `ok:false, code:'rate-limited'`。
 - 响应总是 resolve 对象；`json()` 解析失败 reject `invalid-json`。
