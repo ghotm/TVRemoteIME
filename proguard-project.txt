@@ -120,3 +120,11 @@
 # QuickJS JNI：native 通过 GetMethodID 按名称回调 QuickJsRuntimeHost；native 方法/类名由 JNI 符号直接绑定
 -keep class com.android.tvremoteime.browser.QuickJsRuntimeHost { *; }
 -keep class com.android.tvremoteime.quickjs.QuickJsNative { *; }
+
+# WebView JS 桥：@JavascriptInterface 方法名必须保留
+-keepclassmembers class com.android.tvremoteime.browser.BrowserActivity$NativePageBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class com.android.tvremoteime.browser.BrowserActivity$NativeTouchBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
