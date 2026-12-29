@@ -201,7 +201,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
   - `categories`: ≤64 项 `{tag ≤64 非空, name ≤80}`；未声明分类的 group 用 `default`（显示名 default），未列出的 category 用 tag 作显示名并追加到已声明分类后。
   - `groups`: 必填 1..64；每项 `id` 同插件唯一（`^[a-z0-9][a-z0-9._-]{0,63}$`）、`name` 1..80、`category` 可空默认 `default`；**必须且只能二选一**：
     - 静态 `channels`: 数组 ≤3000（全插件合计）；每项 `name` 1..120、`url` http/https、`loginUrl` 可空 http/https、`autoNextSelector` 可空 ≤256 且通过选择器黑名单字符校验（禁 `" ' \ < > \r \n`，见 §4.2）、`site` 可空 ≤64；同组 URL 归一化去重；空数组允许。
-    - 动态 `provider`: `{method 必填且在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
+    - 动态 `provider`: `{method 必填且在 catalog.methods 中, params 可空 JSON 对象 序列化 ≤8KB}`；同一 method 可被多个分组复用，由 params 区分（例如热门/最新/高分）；`ttlSec` 0..86400 默认 300（0=始终过期）；`refreshOnOpen` bool 默认 true。动态分组不能同时有 `channels`（无静态兜底，缓存例外见 §7）。
   - `popupCloseSelectors`: 可选，≤20 个选择器字符串（同选择器黑名单校验）；与 `onPopup` 均为可选弹窗接管声明。
   - 旧字段（顶层 `channels`、`dynamicChannels`、`entrypoints`、`match`、`defaults`、频道项的 `options` 嵌套）一律不存在（无旧兼容；未知字段校验警告并忽略，不生效）。注意 `capabilities`、`domains` 是本版正式顶层字段。
 - **声明域（统一一套）**：所有静态 `groups[].channels[].url/loginUrl` 的 eTLD+1 ∪ 当前打开频道 URL/loginUrl 的 host 的 eTLD+1（动态频道打开时加入）∪ `domains[]`。页面技术与目录方法共用这套域：`ctx.http.request` Cookie 仅声明域附带、`ctx.navigate` 仅声明域目标、页面工具仅当前页面 host 命中声明域时生效（`out-of-scope` 否则）。动态频道的 API 域需在 `domains[]` 显式声明（未被打开的动态频道结果 host 不自动进入声明域）。匹配：host 等于域或是其子域；内置简化 PSL（后续可替换 Public Suffix List）。

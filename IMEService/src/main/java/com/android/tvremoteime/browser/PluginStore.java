@@ -631,7 +631,6 @@ public class PluginStore {
         if (groups.length() > MAX_GROUPS) throw new IOException("分组过多");
         int totalChannels = 0;
         Set<String> groupIds = new HashSet<>();
-        Set<String> usedMethods = new HashSet<>();
         for (int i = 0; i < groups.length(); i++) {
             JSONObject g = groups.optJSONObject(i);
             if (g == null) throw new IOException("分组格式错误");
@@ -666,7 +665,6 @@ public class PluginStore {
             } else {
                 String method = provider.optString("method", "");
                 if (!methodSet.contains(method)) throw new IOException("provider.method 未在 methods 中声明：" + method);
-                if (!usedMethods.add(method)) throw new IOException("同一 method 被多个动态分组使用：" + method);
                 if (provider.has("params")) {
                     Object p = provider.opt("params");
                     if (p != null && p.toString().length() > 8 * 1024) throw new IOException("provider.params 过大");
