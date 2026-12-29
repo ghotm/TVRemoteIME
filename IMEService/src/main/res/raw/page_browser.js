@@ -93,6 +93,9 @@
       var debugError = ref('');
       var debugTimer = null;
       var forceStopBusy = ref(false);
+      var drmProbeBusy = ref(false);
+      var drmProbeText = ref('');
+      var drmProbeError = ref('');
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -350,6 +353,50 @@
             else api.toast.err('结束失败：' + msgOf(d, '未知错误'));
           });
         }).catch(function () { });
+      }
+      function probeDrm() {
+        drmProbeBusy.value = true;
+        drmProbeError.value = '';
+        drmProbeText.value = '';
+        api.post(api.urls.browserWebviewDrmProbe, {}, { timeout: 20000, silent: true }).then(function (d) {
+          drmProbeBusy.value = false;
+          if (!d || !isOk(d)) {
+            drmProbeError.value = '检测失败：' + msgOf(d, '未知错误');
+            return;
+          }
+          var dev = d.device || {};
+          var wv = d.webview || {};
+          var lines = [];
+          lines.push('设备 Widevine：' + (dev.widevineSupported || dev.available ? '支持' : '不支持'));
+          if (dev.securityLevel) lines.push('设备安全等级：' + dev.securityLevel);
+          if (dev.vendor) lines.push('Widevine 厂商：' + dev.vendor);
+          if (dev.version) lines.push('Widevine 版本：' + dev.version);
+          if (dev.description) lines.push('Widevine 描述：' + dev.description);
+          if (dev.hdcpLevel) lines.push('HDCP：' + dev.hdcpLevel);
+          if (dev.error) lines.push('设备检测错误：' + dev.error);
+          if (dev.message) lines.push('设备检测说明：' + dev.message);
+          lines.push('');
+          lines.push('当前 WebView EME：' + (wv.available === false ? '不可用' : '可用'));
+          if (wv.message) lines.push('WebView 说明：' + wv.message);
+          if (wv.userAgent) lines.push('WebView UA：' + wv.userAgent);
+          if (wv.hasRequestMediaKeySystemAccess !== undefined) lines.push('requestMediaKeySystemAccess：' + (wv.hasRequestMediaKeySystemAccess ? '有' : '无'));
+          if (wv.hasMediaKeys !== undefined) lines.push('MediaKeys：' + (wv.hasMediaKeys ? '有' : '无'));
+          if (wv.hasMediaSource !== undefined) lines.push('MediaSource：' + (wv.hasMediaSource ? '有' : '无'));
+          if (wv.hasSetMediaKeys !== undefined) lines.push('setMediaKeys：' + (wv.hasSetMediaKeys ? '有' : '无'));
+          var tests = wv.tests || [];
+          if (tests.length) {
+            lines.push('');
+            lines.push('Widevine EME 探测：');
+            tests.forEach(function (t) {
+              lines.push('  ' + (t.label || '-') + '：' + (t.ok ? '通过' : '失败' + (t.error ? '（' + t.error + '）' : '')));
+            });
+          }
+          if (wv.error) lines.push('WebView 检测错误：' + wv.error);
+          drmProbeText.value = lines.join('\n');
+        }).catch(function () {
+          drmProbeBusy.value = false;
+          drmProbeError.value = '检测请求失败，请确认电视端网页视频页面仍在打开';
+        });
       }
       function switchView(v) {
         view.value = v;
@@ -748,7 +795,8 @@
         // 清除登录态
         clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
         debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug,
-        forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView
+        forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView,
+        drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm
       };
     },
     template:
@@ -990,6 +1038,16 @@
       '      <p class="tv-hint-text">当电视端网页视频卡死或无响应时，可在这里强制销毁并关闭当前 WebView 页面。</p>' +
       '      <div class="tv-row tv-row-gap tv-mt">' +
       '        <el-button size="large" type="danger" :loading="forceStopBusy" @click="forceStopWebView"><tv-icon name="Delete" :size="18"/> 强制结束 WebView</el-button>' +
+      '      </div>' +
+      '    </tv-card>' +
+      '    <tv-card title="DRM 能力检测" icon="Key">' +
+      '      <p class="tv-hint-text">检测电视设备 Widevine 等级与当前 WebView 的 EME 支持情况。需先在电视打开任意网页视频页面。</p>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" :loading="drmProbeBusy" @click="probeDrm">检测 DRM</el-button>' +
+      '      </div>' +
+      '      <div v-if="drmProbeError" class="tv-browser-group-error">{{ drmProbeError }}</div>' +
+      '      <div v-if="drmProbeText" class="tv-browser-debug-list tv-mt">' +
+      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ drmProbeText }}</div></div>' +
       '      </div>' +
       '    </tv-card>' +
       '    <tv-card title="调试日志" icon="Warning">' +

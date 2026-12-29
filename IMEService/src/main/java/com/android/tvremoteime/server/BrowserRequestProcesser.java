@@ -9,6 +9,7 @@ import android.webkit.CookieManager;
 import com.android.tvremoteime.browser.BrowserActivity;
 import com.android.tvremoteime.browser.CatalogManager;
 import com.android.tvremoteime.browser.DebugLogStore;
+import com.android.tvremoteime.browser.DrmProbe;
 import com.android.tvremoteime.browser.PluginStore;
 import com.android.tvremoteime.browser.QuickJsRuntimeHost;
 
@@ -75,6 +76,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/catalog/refresh":
                 case "/browser/debug/clear":
                 case "/browser/webview/forceStop":
+                case "/browser/webview/drmProbe":
                     return true;
             }
         }
@@ -136,6 +138,14 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(BrowserActivity.forceFinishActive()
                             ? messageJson("ok", "已强制结束 WebView").toString()
                             : errorJson("当前没有打开的网页视频页面").toString());
+                case "/browser/webview/drmProbe": {
+                    JSONObject out = new JSONObject();
+                    out.put("code", "ok");
+                    out.put("msg", "检测完成");
+                    out.put("device", DrmProbe.probeDeviceWidevine());
+                    out.put("webview", BrowserActivity.probeWebViewDrm(6000));
+                    return jsonResponse(out.toString());
+                }
                 default:
                     return jsonResponse(errorJson("未知接口"));
             }

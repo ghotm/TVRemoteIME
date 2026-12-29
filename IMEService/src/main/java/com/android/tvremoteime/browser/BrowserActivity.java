@@ -54,6 +54,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -432,6 +434,97 @@ public class BrowserActivity extends Activity {
             }
         });
         return true;
+    }
+
+    /** 在当前活动 WebView 中异步检测 EME/Widevine 支持；无活动页面或超时返回错误说明。 */
+    public static JSONObject probeWebViewDrm(long timeoutMs) {
+        JSONObject out = new JSONObject();
+        WeakReference<BrowserActivity> ref = activeActivity;
+        final BrowserActivity a = ref == null ? null : ref.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) {
+            try {
+                out.put("available", false);
+                out.put("message", "当前没有打开的网页视频页面，请先在电视打开任意网页后重试");
+            } catch (JSONException ignored) { }
+            return out;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] raw = new String[1];
+        final String js = "(function(){try{"
+                + "if(window.__tvDrmProbeRunning)return 'running';"
+                + "window.__tvDrmProbeRunning=true;window.__tvDrmProbeResult=null;"
+                + "var o={userAgent:navigator.userAgent||'',hasRequestMediaKeySystemAccess:typeof navigator.requestMediaKeySystemAccess==='function',hasMediaKeys:typeof window.MediaKeys!=='undefined',hasMediaSource:typeof window.MediaSource!=='undefined'||typeof window.WebKitMediaSource!=='undefined',hasSetMediaKeys:!!(window.HTMLMediaElement&&HTMLMediaElement.prototype&&HTMLMediaElement.prototype.setMediaKeys),tests:[]};"
+                + "var cfgBase=[{initDataTypes:['cenc'],audioCapabilities:[{contentType:'audio/mp4; codecs=\"mp4a.40.2\"'}],videoCapabilities:[{contentType:'video/mp4; codecs=\"avc1.42E01E\"'}]}];"
+                + "function withRobust(r){return [{initDataTypes:['cenc'],audioCapabilities:[{contentType:'audio/mp4; codecs=\"mp4a.40.2\"',robustness:r}],videoCapabilities:[{contentType:'video/mp4; codecs=\"avc1.42E01E\"',robustness:r}]}];}"
+                + "var list=[{label:'widevine-default',config:cfgBase},{label:'widevine-SW_SECURE_CRYPTO',config:withRobust('SW_SECURE_CRYPTO')},{label:'widevine-HW_SECURE_CRYPTO',config:withRobust('HW_SECURE_CRYPTO')},{label:'widevine-HW_SECURE_DECODE',config:withRobust('HW_SECURE_DECODE')},{label:'widevine-HW_SECURE_ALL',config:withRobust('HW_SECURE_ALL')}];"
+                + "if(!o.hasRequestMediaKeySystemAccess){window.__tvDrmProbeRunning=false;window.__tvDrmProbeResult=JSON.stringify(o);return 'done';}"
+                + "var i=0;function next(){if(i>=list.length){window.__tvDrmProbeRunning=false;window.__tvDrmProbeResult=JSON.stringify(o);return;}var t=list[i++];var done=false;var tm=setTimeout(function(){if(done)return;done=true;o.tests.push({label:t.label,ok:false,error:'timeout'});next();},1500);try{navigator.requestMediaKeySystemAccess('com.widevine.alpha',t.config).then(function(acc){if(done)return;done=true;clearTimeout(tm);var c={};try{c=acc.getConfiguration?acc.getConfiguration():{};}catch(e){}o.tests.push({label:t.label,ok:true,configuration:c});next();},function(err){if(done)return;done=true;clearTimeout(tm);o.tests.push({label:t.label,ok:false,error:String(err&&(err.name||err.message)||err)});next();});}catch(e){if(done)return;done=true;clearTimeout(tm);o.tests.push({label:t.label,ok:false,error:String(e)});next();}}next();"
+                + "}catch(e){try{window.__tvDrmProbeRunning=false;window.__tvDrmProbeResult=JSON.stringify({error:String(e)});}catch(x){}}return 'started';})()";
+        final long deadline = System.currentTimeMillis() + Math.max(1000L, timeoutMs);
+        a.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (a.webView == null) { latch.countDown(); return; }
+                try {
+                    a.webView.evaluateJavascript(js, null);
+                } catch (Exception e) {
+                    latch.countDown();
+                    return;
+                }
+                pollDrmProbe(a, latch, raw, deadline);
+            }
+        });
+        try {
+            if (!latch.await(Math.max(1000L, timeoutMs) + 1500L, TimeUnit.MILLISECONDS)) {
+                try { out.put("available", false); out.put("message", "WebView DRM 检测超时（页面可能无响应）"); } catch (JSONException ignored) { }
+                return out;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            try { out.put("available", false); out.put("message", "检测被中断"); } catch (JSONException ignored) { }
+            return out;
+        }
+        if (raw[0] == null || raw[0].isEmpty() || "null".equals(raw[0])) {
+            try { out.put("available", false); out.put("message", "未获取到检测结果"); } catch (JSONException ignored) { }
+            return out;
+        }
+        try {
+            Object v = new org.json.JSONTokener(raw[0]).nextValue();
+            if (v instanceof String) v = new org.json.JSONTokener((String) v).nextValue();
+            if (v instanceof JSONObject) return (JSONObject) v;
+            out.put("available", false);
+            out.put("message", "检测结果格式无效");
+        } catch (Exception e) {
+            try { out.put("available", false); out.put("message", "解析检测结果失败：" + e.getMessage()); } catch (JSONException ignored) { }
+        }
+        return out;
+    }
+
+    private static void pollDrmProbe(final BrowserActivity a, final CountDownLatch latch,
+                                     final String[] raw, final long deadline) {
+        if (System.currentTimeMillis() >= deadline) { latch.countDown(); return; }
+        final Runnable[] holder = new Runnable[1];
+        holder[0] = new Runnable() {
+            @Override public void run() {
+                if (a.webView == null || System.currentTimeMillis() >= deadline) { latch.countDown(); return; }
+                try {
+                    a.webView.evaluateJavascript("window.__tvDrmProbeResult||''", new android.webkit.ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            if (value != null && !value.isEmpty() && !"\"\"".equals(value) && !"null".equals(value)) {
+                                raw[0] = value;
+                                latch.countDown();
+                                return;
+                            }
+                            if (a.root != null) a.root.postDelayed(holder[0], 150);
+                            else latch.countDown();
+                        }
+                    });
+                } catch (Exception e) {
+                    latch.countDown();
+                }
+            }
+        };
+        if (a.root != null) a.root.postDelayed(holder[0], 150);
+        else latch.countDown();
     }
 
     private void destroyWebViewNow() {
