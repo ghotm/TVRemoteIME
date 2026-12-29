@@ -205,8 +205,10 @@ public class BrowserActivity extends Activity {
     private boolean loginMode = false;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean isFullscreenCustom = false;
-    /** BACK 键异步退出全屏期间防抖：避免连按导致跳过历史记录。 */
+    /** BACK 键异步退出全屏探测：超时或页面无响应时仍必须能退出，不能一直吞掉返回键。 */
     private boolean backPending = false;
+    private int backProbeSeq = 0;
+    private Runnable backProbeTimeout;
 
     private static final class ChannelItem {
         String name;
@@ -1843,36 +1845,71 @@ public class BrowserActivity extends Activity {
                 }
                 return true;
             } else if (keyCode == KeyEvent.KEYCODE_BACK) {
-                if (isFullscreenCustom) {
-                    exitCustomFullscreen();
-                    return true;
-                }
-                // 浏览器全屏 / 网页全屏 / CSS 伪全屏状态：先让页面退出全屏（不翻历史）
-                if (backPending) return true;
-                if (webView != null) {
-                    backPending = true;
-                    try {
-                        webView.evaluateJavascript(
-                                "(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement){if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();return true;}"
-                                        + "if(window.__tvFullscreen&&window.__tvFullscreen.exit){return !!window.__tvFullscreen.exit();}return false;})()",
-                                value -> {
-                                    backPending = false;
-                                    boolean consumed = value != null && "true".equals(value.trim());
-                                    if (!consumed) {
-                                        navigateBack();
-                                    }
-                                });
-                    } catch (Exception e) {
-                        backPending = false;
-                        navigateBack();
-                    }
-                } else {
-                    navigateBack();
-                }
+                handleBackKey();
                 return true;
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** 处理返回键：先尝试退出页面全屏；页面无响应/JS 卡住时超时兜底直接返回上一页或关闭页面。 */
+    private void handleBackKey() {
+        if (isFullscreenCustom) {
+            exitCustomFullscreen();
+            return;
+        }
+        if (backPending) {
+            // 上一次返回探测尚未回调：用户再次按返回，立即执行退出，不再吞键。
+            cancelBackProbe();
+            navigateBack();
+            return;
+        }
+        if (webView == null) {
+            navigateBack();
+            return;
+        }
+        final int seq = ++backProbeSeq;
+        backPending = true;
+        backProbeTimeout = new Runnable() {
+            @Override public void run() {
+                if (seq != backProbeSeq) return;
+                backProbeSeq++;
+                backPending = false;
+                backProbeTimeout = null;
+                navigateBack();
+            }
+        };
+        if (root != null) root.postDelayed(backProbeTimeout, 450);
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{if(document.fullscreenElement||document.webkitFullscreenElement){if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();return true;}"
+                            + "if(window.__tvFullscreen&&window.__tvFullscreen.exit){return !!window.__tvFullscreen.exit();}return false;})()",
+                    value -> {
+                        if (seq != backProbeSeq) return;
+                        backProbeSeq++;
+                        backPending = false;
+                        if (backProbeTimeout != null && root != null) root.removeCallbacks(backProbeTimeout);
+                        backProbeTimeout = null;
+                        boolean consumed = value != null && "true".equals(value.trim());
+                        if (!consumed) {
+                            navigateBack();
+                        }
+                    });
+        } catch (Exception e) {
+            if (seq != backProbeSeq) return;
+            backProbeSeq++;
+            backPending = false;
+            if (backProbeTimeout != null && root != null) root.removeCallbacks(backProbeTimeout);
+            backProbeTimeout = null;
+            navigateBack();
+        }
+    }
+
+    private void cancelBackProbe() {
+        backProbeSeq++;
+        backPending = false;
+        if (backProbeTimeout != null && root != null) root.removeCallbacks(backProbeTimeout);
+        backProbeTimeout = null;
     }
 
     /**
