@@ -207,7 +207,10 @@ v.on('play' | 'pause' | 'ended', (state) => {});
 
 ```js
 const res = await ctx.http.request('https://api.example.com/list', {
-  method: 'GET', headers: { 'Referer': 'https://example.com' }, timeout: 15000
+  method: 'GET',
+  headers: { 'Referer': 'https://example.com' },
+  pageHeaders: ['cookie', 'referer', 'origin', 'x-custom-header'],
+  timeout: 15000
 });
 res.ok; res.status; res.body; res.error; res.code;
 await res.text(); const data = await res.json();
@@ -215,7 +218,8 @@ await res.text(); const data = await res.json();
 
 - `method` 白名单 `GET/HEAD/POST/PUT/DELETE/PATCH`；`timeout` 1000..60000。
 - `headers` ≤64 项，禁止 CRLF 与 `host/content-length/connection/upgrade/transfer-encoding/cookie`。
-- Cookie 仅当目标 host 命中插件声明域时由原生自动附加；插件不能自行设置 Cookie。
+- `pageHeaders`（可选数组）：显式声明要从当前 WebView 页面请求头记录器附加的请求头名，默认**不附带任何页面头**；仅当当前插件页面与请求 URL 同站（eTLD+1）、两者都在声明域内、且记录器中有该头时才附加；没有就跳过。`cookie` 可从 CookieManager 补充（同样仅同站）；插件无法直接读取 Cookie 值。
+- 页面请求头记录器只在内存中保存当前页面同站请求头（按 host 细分并带同站回退），页面整页导航、SPA 路由变化、频道切换时整体替换；不落盘、不记录到调试日志。
 - 限流：全局并发 ≤4、每插件 ≤30 次/分钟；超限 `ok:false, code:'rate-limited'`。
 - 响应总是 resolve 对象；`json()` 解析失败 reject `invalid-json`。
 - 非 2xx 时 `ok:false` 且 `error:"HTTP <status>"`（GET/HEAD 仍可读取 body）。
@@ -254,7 +258,7 @@ await res.text(); const data = await res.json();
 
 - `ctx.dom/video/episodes.set/qualities.set` 仅当前页面 host 命中声明域时生效。
 - `ctx.navigate` 仅允许声明域。
-- `ctx.http.request` Cookie 仅对声明域附加。
+- `ctx.http.request` 的 Cookie/其它页面头仅通过 `pageHeaders` 显式申请、同站同声明域且记录器有值时才附加。
 - 页面域外：`ctx.env.pageUrl/prevUrl` 脱敏为 `scheme://host/`，页面工具 `out-of-scope`。
 
 ## 6. 调试与错误码

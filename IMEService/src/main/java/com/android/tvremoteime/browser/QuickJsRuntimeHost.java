@@ -961,12 +961,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                 headers.put(k, v);
             }
         }
-        if (isDeclaredDomain(entry, url)) {
-            try {
-                String cookie = CookieManager.getInstance().getCookie(url);
-                if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
-            } catch (Exception ignored) { }
-        }
+        applyPageHeaders(entry, url, opts, headers);
         if (!allowRequest(entry.pluginId)) throw new HostError("rate-limited", "请求过于频繁");
         JSONObject out = new JSONObject();
         try {
@@ -1022,6 +1017,51 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             finishRequest(entry.pluginId);
         }
         return out;
+    }
+
+    /** 仅显式 pageHeaders 才从当前页面同站记录器附加请求头；不返回给插件 JS、不写日志。 */
+    private void applyPageHeaders(ContextEntry entry, String url, JSONObject opts, Map<String, String> headers) {
+        JSONArray arr = opts.optJSONArray("pageHeaders");
+        if (arr == null || arr.length() == 0) return;
+        PageAgentBridge pb = pageBridge;
+        if (pb == null || !entry.pluginId.equals(pb.currentPluginId())) return;
+        if (!isDeclaredDomain(entry, url)) return;
+        JSONObject env = pageEnv();
+        String pageHost = env.optString("host", "");
+        if (pageHost.isEmpty()) {
+            String pu = env.optString("pageUrl", "");
+            pageHost = hostOf(pu);
+        }
+        String targetHost = hostOf(url);
+        if (pageHost.isEmpty() || targetHost.isEmpty()) return;
+        String a = BrowserActivity.etldPlusOne(pageHost);
+        String b = BrowserActivity.etldPlusOne(targetHost);
+        if (a.isEmpty() || !a.equals(b)) return;
+        for (int i = 0; i < arr.length(); i++) {
+            String name = arr.optString(i, "").trim();
+            if (name.isEmpty() || name.length() > 128) continue;
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.equals("host") || lower.equals("content-length") || lower.equals("connection")
+                    || lower.equals("upgrade") || lower.equals("transfer-encoding")
+                    || lower.equals("accept-encoding")) continue;
+            if (hasHeader(headers, name)) continue;
+            String val = null;
+            try { val = pb.pageHeader(url, name); } catch (Exception ignored) { }
+            if ((val == null || val.isEmpty()) && "cookie".equals(lower)) {
+                try {
+                    String ck = CookieManager.getInstance().getCookie(url);
+                    if (ck != null && !ck.isEmpty()) val = ck;
+                } catch (Exception ignored) { }
+            }
+            if (val == null || val.isEmpty() || val.length() > 8192) continue;
+            if (val.indexOf('\r') >= 0 || val.indexOf('\n') >= 0) continue;
+            headers.put(name, val);
+        }
+    }
+
+    private static boolean hasHeader(Map<String, String> headers, String name) {
+        for (String k : headers.keySet()) if (k != null && k.equalsIgnoreCase(name)) return true;
+        return false;
     }
 
     private boolean allowRequest(String pluginId) {

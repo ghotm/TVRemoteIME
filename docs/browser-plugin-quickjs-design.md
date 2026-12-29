@@ -207,7 +207,7 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 - **声明域（统一一套）**：所有静态 `groups[].channels[].url/loginUrl` 的 eTLD+1 ∪ 当前打开频道 URL/loginUrl 的 host 的 eTLD+1（动态频道打开时加入）∪ `domains[]`。页面技术与目录方法共用这套域：`ctx.http.request` Cookie 仅声明域附带、`ctx.navigate` 仅声明域目标、页面工具仅当前页面 host 命中声明域时生效（`out-of-scope` 否则）。动态频道的 API 域需在 `domains[]` 显式声明（未被打开的动态频道结果 host 不自动进入声明域）。匹配：host 等于域或是其子域；内置简化 PSL（后续可替换 Public Suffix List）。
 - 字段校验：入口脚本路径（包内相对、`.js`/`.mjs`、无越界）、可选 `files` 列表（包内相对文件路径，≤200 项，包含入口脚本及所有被 import 的模块/资源；禁止 `..`/绝对路径/反斜杠；zip 与仓库安装以其为全集；见 §9）。校验禁止：`provider` 指向未声明 method、动态分组和静态频道同时存在、缺失 `groups`、入口 script 缺失/路径越界。
 - 多文件模块约束：代码模块为插件包内任意允许的 `.js`/`.mjs` 相对路径；模块总数 ≤100（含入口/被 import 模块）、单模块 ≤2MB、全部模块源码合计 ≤10MB；`plugin.json` 列出 `files` 时必须包含入口与所有模块文件。
-- **Cookie 口径与风险**：统一声明域（静态频道域 + 当前频道域 + `domains[]`）内请求自动附带 CookieManager 中目标域 Cookie（章节说明见 §6.3）；`catalog` 方法若在声明域内也可读取同域 Cookie 行为（不直接暴露 cookie 内容，Cookie 由原生附加）；Cookie 是 CookieManager 共享池按 host/域生效，不同插件访问同一域会共享登录态（如实声明，是否分隔由未来 Cookie 隔离设计解决）。
+- **Cookie 口径与风险**：`ctx.http.request` 仅在 `pageHeaders` 显式请求、目标与当前页面同站且在统一声明域内时附带页面请求头记录器/CookieManager 的值（章节说明见 §6.3）；`catalog` 方法若在声明域内也可读取同域 Cookie 行为（不直接暴露 cookie 内容，Cookie 由原生附加）；Cookie 是 CookieManager 共享池按 host/域生效，不同插件访问同一域会共享登录态（如实声明，是否分隔由未来 Cookie 隔离设计解决）。
 
 ### 5.2 菜单/分组模型
 
@@ -282,11 +282,11 @@ BrowserActivity（WebView 真实视频页面 + 抽屉/按键）
 
 ### 6.3 `ctx.http.request`（统一 ctx，所有调用可用）
 
-- `opts`: `{method='GET', headers={}, body='', timeout=15000}`；method 白名单 `GET/HEAD/POST/PUT/DELETE/PATCH`；headers ≤64 项、key ≤128、value ≤8192，禁止 CRLF；禁止 headers：`host,content-length,connection,upgrade,transfer-encoding,cookie`（cookie 由原生按域注入）；timeout 1000..60000。
+- `opts`: `{method='GET', headers={}, pageHeaders=[], body='', timeout=15000}`；`pageHeaders` 显式指定要从当前 WebView 同站请求头记录器附加的头名（默认不带）；记录器由 onPage 请求头采集，页面导航/路由变化/频道切换时整体替换，不暴露给 JS、不落盘、不写日志；`cookie` 可由 CookieManager 补充；method 白名单 `GET/HEAD/POST/PUT/DELETE/PATCH`；headers ≤64 项、key ≤128、value ≤8192，禁止 CRLF；禁止 headers：`host,content-length,connection,upgrade,transfer-encoding,cookie`（cookie 由原生按域注入）；timeout 1000..60000。
 - 传输规则：
   - GET/HEAD：HttpFetcher（仅 http/https；SSRF 公网地址校验每跳重定向；IDN；gzip；跨 host 重定向剥离 Cookie/Authorization/Proxy-Authorization）；HEAD 返回真实状态码与空 body。
   - 非 GET：HttpURLConnection（不自动跟随重定向；200..399 为 `ok:true`，其它 `ok:false`+`error:"HTTP <status>"`；目标必须公网 http/https；请求体 ≤4MB、响应 ≤8MB；不返回响应头）。
-  - Cookie：请求目标 host 命中当前 context 声明域时才附加 CookieManager 中目标域现有 Cookie；否则不带；插件不能直设 Cookie 头。
+  - Cookie/页面头：仅当 `opts.pageHeaders` 显式列出、目标与当前页面同站（eTLD+1）且均在声明域内时，才从页面请求头记录器（cookie 可回退 CookieManager）附加；否则不带。插件不能直设 Cookie 头，也无法读取记录器。
   - 限流：全局并发 ≤4，每插件 ≤30 次/分钟（超限 `rate-limited`）。**`ctx.http.request` Promise 总是 resolve 响应对象** `{ok,status,body,error,code,text(),json()}`：网络失败/超时/限流/非 2xx 时 `ok:false` + `error`/`code`；`json()` 解析失败 reject `invalid-json`（不再写「或 reject，由宿主决定」）。
   - 重定向最多 5 跳；SSRF 检查与当前项目 HttpFetcher 规则一致（私网/环回/链路本地/CGNAT/IPv6 ULA/映射）；DNS rebinding 残余风险声明。
 - 日志脱敏：只记录脱敏 URL（scheme+host+path，去 userinfo/query/fragment）、method、status、耗时、响应大小；不记录 Cookie/Authorization/请求响应体。

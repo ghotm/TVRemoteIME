@@ -2,6 +2,7 @@ package com.android.tvremoteime.browser;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -19,6 +20,7 @@ import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -159,6 +161,7 @@ public class BrowserActivity extends Activity {
     private volatile JSONArray pluginRuntime = new JSONArray();
     private volatile Map<String, Set<String>> pluginDomains = new HashMap<>();
     private volatile String currentPluginId = "";
+    private final PageHeaderStore pageHeaderStore = new PageHeaderStore();
     private volatile ChannelItem currentChannel;
     private volatile boolean pageReady = false;
     private volatile boolean popupBusy = false;
@@ -390,6 +393,7 @@ public class BrowserActivity extends Activity {
         }
         @Override public boolean isPageReady() { return pageReady && webView != null; }
         @Override public String currentPluginId() { return currentPluginId; }
+        @Override public String pageHeader(String url, String name) { return pageHeaderStore.get(url, name); }
     }
 
     private final class NativeTouchBridge {
@@ -521,6 +525,21 @@ public class BrowserActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return false;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (url != null) pageHeaderStore.resetForPage(url);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                try {
+                    if (request != null && request.getUrl() != null) {
+                        pageHeaderStore.record(request.getUrl().toString(), request.getRequestHeaders());
+                    }
+                } catch (Exception ignored) { }
+                return null;
             }
 
             @Override
@@ -1275,6 +1294,7 @@ public class BrowserActivity extends Activity {
     }
 
     private void openUrl(String url, boolean pushHistory, String pluginHint) {
+        if (url != null) pageHeaderStore.resetForPage(url);
         if (TextUtils.isEmpty(url)) return;
         url = url.trim();
         if (pushHistory && !TextUtils.isEmpty(currentUrl) && !currentUrl.equals(url)) {
@@ -1550,7 +1570,7 @@ public class BrowserActivity extends Activity {
     }
 
     /** 内置简化 PublicSuffixList 的 eTLD+1 计算（覆盖 co.uk / github.io 等常见多级后缀）。 */
-    private static String etldPlusOne(String host) {
+    static String etldPlusOne(String host) {
         if (host == null) return "";
         String h = host.toLowerCase(Locale.ROOT).trim();
         while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
@@ -1959,6 +1979,7 @@ public class BrowserActivity extends Activity {
                 if (!url.isEmpty()) {
                     previousPageUrl = e.optString("prevUrl", currentPageUrl);
                     currentPageUrl = url;
+                    pageHeaderStore.resetForPage(url);
                 }
             } else if ("popup".equals(ev)) {
                 JSONObject info = e.optJSONObject("popup");
@@ -2166,7 +2187,7 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { pageReady = false; if (qjsHost != null) qjsHost.clearPageBridge(pageBridge); } catch (Exception ignored) { }
+        try { pageReady = false; if (qjsHost != null) qjsHost.clearPageBridge(pageBridge); pageHeaderStore.clear(); } catch (Exception ignored) { }
         try {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) { }
