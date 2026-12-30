@@ -1390,28 +1390,56 @@ public class BrowserActivity extends Activity {
         updateDrawerHighlight();
     }
 
-    /** 遥控器焦点模型：UP/DOWN 列表，LEFT 进入分组页签，RIGHT 进入一级分类；页签区 LEFT/RIGHT 切换。 */
+    /** 遥控器焦点模型：列表上下移动；顶部向上进入分组/一级页签；页签左右切换；底部向下循环到顶部。 */
     private void moveDrawerDown(int delta) {
-        if (drawerFocusZone != 0) {
-            drawerFocusZone = 0;
-            drawerSelected = firstFocusableRow();
+        if (drawerFocusZone == 0) {
+            if (delta < 0) {
+                List<Integer> f = focusableRowIndices();
+                if (!f.isEmpty() && drawerSelected == f.get(0).intValue()) {
+                    drawerFocusZone = drawerGroups.size() > 1 ? 2 : (drawerCategoryTags.size() > 1 ? 1 : 0);
+                    if (drawerFocusZone == 0) {
+                        drawerSelected = f.get(f.size() - 1).intValue();
+                    }
+                    updateDrawerHighlight();
+                    rebuildDrawerFocusStructure();
+                    return;
+                }
+            }
+            moveDrawerSelection(delta);
+            return;
+        }
+        if (drawerFocusZone == 2) {
+            if (delta < 0) {
+                drawerFocusZone = drawerCategoryTags.size() > 1 ? 1 : 2;
+            } else {
+                drawerFocusZone = 0;
+                if (drawerSelected < 0 || drawerSelected >= drawerRows.size()) drawerSelected = firstFocusableRow();
+            }
             updateDrawerHighlight();
             rebuildDrawerFocusStructure();
             return;
         }
-        moveDrawerSelection(delta);
+        if (drawerFocusZone == 1) {
+            if (delta > 0) {
+                drawerFocusZone = drawerGroups.size() > 1 ? 2 : 0;
+                if (drawerFocusZone == 0 && (drawerSelected < 0 || drawerSelected >= drawerRows.size())) {
+                    drawerSelected = firstFocusableRow();
+                }
+            }
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
+        }
     }
 
     private void moveDrawerHorizontal(int delta) {
         if (drawerFocusZone == 0) {
-            // 从列表右移进入一级分类；先进入分组页签更符合层级
-            if (drawerGroups.size() > 1) {
-                drawerFocusZone = 2;
-            } else if (drawerCategoryTags.size() > 1) {
-                drawerFocusZone = 1;
-            } else {
-                return;
-            }
+            // 列表中左右键直接切换一级分类
+            if (drawerCategoryTags.size() <= 1) return;
+            drawerCategoryIndex = (drawerCategoryIndex + delta + drawerCategoryTags.size()) % drawerCategoryTags.size();
+            drawerGroupIndex = 0;
+            drawerResetGroupOnBuild = true;
+            buildDrawer();
+            selectCurrentChannelRow();
             updateDrawerHighlight();
             rebuildDrawerFocusStructure();
             return;
@@ -1419,8 +1447,8 @@ public class BrowserActivity extends Activity {
         if (drawerFocusZone == 2) {
             if (drawerGroups.isEmpty()) { drawerFocusZone = 1; rebuildDrawerFocusStructure(); return; }
             drawerGroupIndex = (drawerGroupIndex + delta + drawerGroups.size()) % drawerGroups.size();
-            drawerSelected = firstFocusableRow();
             buildDrawer();
+            selectCurrentChannelRow();
             updateDrawerHighlight();
             rebuildDrawerFocusStructure();
             return;
@@ -1430,8 +1458,8 @@ public class BrowserActivity extends Activity {
             drawerCategoryIndex = (drawerCategoryIndex + delta + drawerCategoryTags.size()) % drawerCategoryTags.size();
             drawerGroupIndex = 0;
             drawerResetGroupOnBuild = true;
-            drawerSelected = firstFocusableRow();
             buildDrawer();
+            selectCurrentChannelRow();
             updateDrawerHighlight();
             rebuildDrawerFocusStructure();
         }
