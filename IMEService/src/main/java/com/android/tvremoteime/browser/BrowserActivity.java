@@ -656,6 +656,12 @@ public class BrowserActivity extends Activity {
             }
 
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                // 页面首帧可见后清看门狗，慢站点的 onPageStarted 可能晚于空提交
+                cancelNavWatchdog();
+            }
+
+            @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 try {
                     if (request != null && request.getUrl() != null) {
