@@ -137,8 +137,11 @@ public class BrowserActivity extends Activity {
     private FrameLayout root;
     private FrameLayout webContainer;
     private FrameLayout customViewContainer;
+    private FrameLayout drawerOverlay;
     private WebView webView;
     private LinearLayout drawer;
+    private LinearLayout drawerContextBar;
+    private LinearLayout drawerList;
     private ScrollView drawerScroll;
 
     private final List<ChannelItem> drawerItems = new ArrayList<>();
@@ -161,6 +164,8 @@ public class BrowserActivity extends Activity {
 
     private boolean drawerOpen = false;
     private int drawerSelected = -1;
+    private int drawerFocusZone = 0; // 0=list 1=category tabs 2=group tabs
+    private int pendingDrawerFocusZone = 0;
 
     private volatile PluginStore pluginStore;
     private volatile JSONArray pluginRuntime = new JSONArray();
@@ -581,19 +586,51 @@ public class BrowserActivity extends Activity {
 
         createWebView();
 
+        drawerOverlay = new FrameLayout(this);
+        drawerOverlay.setBackgroundColor(0x7A000000);
+        drawerOverlay.setVisibility(View.GONE);
+        drawerOverlay.setClickable(false);
+        root.addView(drawerOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout drawerPanel = new LinearLayout(this);
+        drawerPanel.setOrientation(LinearLayout.VERTICAL);
+        drawerPanel.setBackgroundColor(REQ_DRAWER_BG);
+        drawerPanel.setPadding(0, dp(10), 0, 0);
+        drawerPanel.setClickable(true);
+
+        drawerContextBar = new LinearLayout(this);
+        drawerContextBar.setOrientation(LinearLayout.VERTICAL);
+        drawerContextBar.setPadding(dp(14), 0, dp(14), dp(4));
+        drawerPanel.addView(drawerContextBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View contextDivider = new View(this);
+        contextDivider.setBackgroundColor(REQ_DRAWER_DIVIDER);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.setMargins(dp(14), 0, dp(14), dp(6));
+        drawerPanel.addView(contextDivider, divLp);
+
         drawerScroll = new ScrollView(this);
         drawerScroll.setBackgroundColor(REQ_DRAWER_BG);
+        drawerScroll.setVerticalScrollBarEnabled(true);
+        drawerScroll.setScrollbarFadingEnabled(false);
         drawer = new LinearLayout(this);
         drawer.setOrientation(LinearLayout.VERTICAL);
         drawer.setPadding(0, 0, 0, 0);
         drawerScroll.addView(drawer, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        drawerScroll.setVerticalScrollBarEnabled(true);
-        drawerScroll.setScrollbarFadingEnabled(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        drawerPanel.addView(drawerScroll, scrollLp);
+
         FrameLayout.LayoutParams drawerLp = new FrameLayout.LayoutParams(
                 dp(380), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
-        drawerScroll.setVisibility(View.GONE);
-        root.addView(drawerScroll, drawerLp);
+        drawerOverlay.addView(drawerPanel, drawerLp);
+        drawerOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { closeDrawer(); }
+        });
 
         setContentView(root);
     }
@@ -951,13 +988,18 @@ public class BrowserActivity extends Activity {
         }
         addHeaderRow(DrawerRow.header("频道"), "频道", REQ_DRAWER_ACCENT, 17, 16, true);
         rebuildDrawerTabs();
+        drawerContextBar.removeAllViews();
         if (!drawerCategoryLabels.isEmpty()) {
-            addTabRow(DrawerRow.catTab(drawerCategoryIndex, drawerCategoryLabels.get(drawerCategoryIndex)),
+            HorizontalScrollView row = buildTabRowView(DrawerRow.catTab(drawerCategoryIndex, drawerCategoryLabels.get(drawerCategoryIndex)),
                     drawerCategoryLabels, drawerCategoryIndex);
+            drawerContextBar.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (!drawerGroups.isEmpty()) {
-            addTabRow(DrawerRow.groupTab(drawerGroupIndex, drawerGroups.get(drawerGroupIndex)),
+            HorizontalScrollView row2 = buildTabRowView(DrawerRow.groupTab(drawerGroupIndex, drawerGroups.get(drawerGroupIndex)),
                     drawerGroups, drawerGroupIndex);
+            drawerContextBar.addView(row2, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         String selCat = drawerCategoryTags.isEmpty() ? "" : drawerCategoryTags.get(drawerCategoryIndex);
         String selGroup = drawerGroups.isEmpty() ? "" : drawerGroups.get(drawerGroupIndex);
@@ -970,6 +1012,11 @@ public class BrowserActivity extends Activity {
             addItemRow(DrawerRow.channel(i, it.name, it.url, it.pluginId));
         }
         addDrawerBottomSpace();
+        if (drawerSelected < 0) {
+            drawerSelected = firstFocusableRow();
+        } else if (drawerSelected >= drawerRows.size() || drawerRows.get(drawerSelected).type == DrawerRow.TYPE_HEADER) {
+            drawerSelected = firstFocusableRow();
+        }
         updateDrawerHighlight();
     }
 
@@ -1056,16 +1103,16 @@ public class BrowserActivity extends Activity {
         drawerGroupIndex = gi >= 0 ? gi : 0;
     }
 
-    /** 抽屉页签行：横向排列的分类/分组页签，作为可聚焦行参与上下导航。 */
-    private void addTabRow(final DrawerRow data, List<String> labels, int selectedIdx) {
-        final int rowIndex = drawerRows.size();
+    /** 抽屉页签行：显示在固定上下文区，不进入列表的焦点行。 */
+    private HorizontalScrollView buildTabRowView(final DrawerRow data, List<String> labels, int selectedIdx) {
+        final int rowIndex = -1;
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
         hsv.setFocusable(false);
         hsv.setClickable(false);
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.HORIZONTAL);
-        ll.setPadding(dp(14), dp(8), dp(14), dp(8));
+        ll.setPadding(dp(4), dp(5), dp(4), dp(5));
         hsv.addView(ll, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView selectedView = null;
         for (int i = 0; i < labels.size(); i++) {
@@ -1103,24 +1150,13 @@ public class BrowserActivity extends Activity {
                     if (centered > maxScroll) centered = maxScroll;
                     final int targetScroll = centered;
                     hsv.post(new Runnable() {
-                        @Override public void run() {
-                            hsv.scrollTo(targetScroll, 0);
-                        }
+                        @Override public void run() { hsv.scrollTo(targetScroll, 0); }
                     });
                 }
             };
             hsv.post(scrollSelected);
         }
-        hsv.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                drawerSelected = rowIndex;
-                updateDrawerHighlight();
-            }
-        });
-        drawer.addView(hsv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        drawerRows.add(data);
-        drawerViews.add(hsv);
+        return hsv;
     }
 
     private List<Integer> focusableRowIndices() {
@@ -1135,9 +1171,8 @@ public class BrowserActivity extends Activity {
         for (int i = 0; i < drawerViews.size() && i < drawerRows.size(); i++) {
             View v = drawerViews.get(i);
             DrawerRow r = drawerRows.get(i);
-            boolean selected = i == drawerSelected && r.type != DrawerRow.TYPE_HEADER;
+            boolean selected = i == drawerSelected && drawerFocusZone == 0 && r.type != DrawerRow.TYPE_HEADER;
             if (r.type == DrawerRow.TYPE_CAT_TAB || r.type == DrawerRow.TYPE_GROUP_TAB) {
-                // 页签行只用浅色表示当前聚焦行，选中页签本身仍用蓝色高亮，避免蓝底叠蓝底看不见
                 v.setBackgroundColor(selected ? 0x33FFFFFF : Color.TRANSPARENT);
             } else {
                 v.setBackgroundColor(selected ? REQ_DRAWER_HIGHLIGHT : Color.TRANSPARENT);
@@ -1146,7 +1181,7 @@ public class BrowserActivity extends Activity {
                 ((TextView) v).setTextColor(r.index == currentQualityIndex ? REQ_DRAWER_ACCENT : Color.WHITE);
             }
         }
-        if (drawerSelected >= 0 && drawerSelected < drawerViews.size()) {
+        if (drawerFocusZone == 0 && drawerSelected >= 0 && drawerSelected < drawerViews.size()) {
             final View target = drawerViews.get(drawerSelected);
             drawerScroll.post(new Runnable() {
                 @Override
@@ -1208,8 +1243,14 @@ public class BrowserActivity extends Activity {
         maybePullDrawerData();
         selectCurrentChannelRow();
         drawerOpen = true;
+        if (pendingDrawerFocusZone >= 0) {
+            drawerFocusZone = pendingDrawerFocusZone;
+            pendingDrawerFocusZone = 0;
+        }
+        drawerOverlay.setVisibility(View.VISIBLE);
         drawerScroll.setVisibility(View.VISIBLE);
         drawerScroll.bringToFront();
+        rebuildDrawerFocusStructure();
     }
 
     private void refreshDynamicGroupsIfNeeded() {
@@ -1247,6 +1288,7 @@ public class BrowserActivity extends Activity {
 
     private void closeDrawer() {
         drawerOpen = false;
+        drawerOverlay.setVisibility(View.GONE);
         drawerScroll.setVisibility(View.GONE);
     }
 
@@ -1348,30 +1390,75 @@ public class BrowserActivity extends Activity {
         updateDrawerHighlight();
     }
 
-    /** 左右键切换分类/分组页签：一级页签行与频道行上切换分类，二级页签行上切换分组。 */
-    private void switchDrawerTab(int delta) {
-        if (drawerRows.isEmpty()) return;
-        DrawerRow cur = (drawerSelected >= 0 && drawerSelected < drawerRows.size())
-                ? drawerRows.get(drawerSelected) : null;
-        int curType = cur != null ? cur.type : -1;
-        if (curType == DrawerRow.TYPE_GROUP_TAB) {
-            if (drawerGroups.isEmpty()) return;
-            drawerGroupIndex = (drawerGroupIndex + delta + drawerGroups.size()) % drawerGroups.size();
-            buildDrawer();
-            focusDrawerRowByType(DrawerRow.TYPE_GROUP_TAB);
+    /** 遥控器焦点模型：UP/DOWN 列表，LEFT 进入分组页签，RIGHT 进入一级分类；页签区 LEFT/RIGHT 切换。 */
+    private void moveDrawerDown(int delta) {
+        if (drawerFocusZone != 0) {
+            drawerFocusZone = 0;
+            drawerSelected = firstFocusableRow();
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
             return;
         }
-        if (curType == DrawerRow.TYPE_CAT_TAB || curType == DrawerRow.TYPE_CHANNEL) {
+        moveDrawerSelection(delta);
+    }
+
+    private void moveDrawerHorizontal(int delta) {
+        if (drawerFocusZone == 0) {
+            // 从列表右移进入一级分类；先进入分组页签更符合层级
+            if (drawerGroups.size() > 1) {
+                drawerFocusZone = 2;
+            } else if (drawerCategoryTags.size() > 1) {
+                drawerFocusZone = 1;
+            } else {
+                return;
+            }
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
+            return;
+        }
+        if (drawerFocusZone == 2) {
+            if (drawerGroups.isEmpty()) { drawerFocusZone = 1; rebuildDrawerFocusStructure(); return; }
+            drawerGroupIndex = (drawerGroupIndex + delta + drawerGroups.size()) % drawerGroups.size();
+            drawerSelected = firstFocusableRow();
+            buildDrawer();
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
+            return;
+        }
+        if (drawerFocusZone == 1) {
             if (drawerCategoryTags.isEmpty()) return;
             drawerCategoryIndex = (drawerCategoryIndex + delta + drawerCategoryTags.size()) % drawerCategoryTags.size();
             drawerGroupIndex = 0;
             drawerResetGroupOnBuild = true;
+            drawerSelected = firstFocusableRow();
             buildDrawer();
-            if (curType == DrawerRow.TYPE_CAT_TAB) {
-                focusDrawerRowByType(DrawerRow.TYPE_CAT_TAB);
-            } else {
-                selectCurrentChannelRow();
-            }
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
+        }
+    }
+
+    private int firstFocusableRow() {
+        List<Integer> f = focusableRowIndices();
+        return f.isEmpty() ? -1 : f.get(0).intValue();
+    }
+
+    private void rebuildDrawerFocusStructure() {
+        // 根据层级焦点重建页签视觉状态（页签不在列表行中，仅刷新上下文区）
+        if (drawerContextBar == null) return;
+        drawerContextBar.removeAllViews();
+        if (!drawerCategoryLabels.isEmpty()) {
+            HorizontalScrollView row = buildTabRowView(DrawerRow.catTab(drawerCategoryIndex, drawerCategoryLabels.get(drawerCategoryIndex)),
+                    drawerCategoryLabels, drawerCategoryIndex);
+            row.setBackgroundColor(drawerFocusZone == 1 ? Color.argb(0x33, 0x63, 0xC7, 0xFF) : Color.TRANSPARENT);
+            drawerContextBar.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (!drawerGroups.isEmpty()) {
+            HorizontalScrollView row2 = buildTabRowView(DrawerRow.groupTab(drawerGroupIndex, drawerGroups.get(drawerGroupIndex)),
+                    drawerGroups, drawerGroupIndex);
+            row2.setBackgroundColor(drawerFocusZone == 2 ? Color.argb(0x33, 0x63, 0xC7, 0xFF) : Color.TRANSPARENT);
+            drawerContextBar.addView(row2, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
     }
 
@@ -1940,16 +2027,16 @@ public class BrowserActivity extends Activity {
                 // 抽屉打开：只处理抽屉内导航与选择；BACK/MENU/TAB 只收起抽屉
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_UP:
-                        moveDrawerSelection(-1);
+                        moveDrawerDown(-1);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_DOWN:
-                        moveDrawerSelection(1);
+                        moveDrawerDown(1);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_LEFT:
-                        switchDrawerTab(-1);
+                        moveDrawerHorizontal(-1);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_RIGHT:
-                        switchDrawerTab(1);
+                        moveDrawerHorizontal(1);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_CENTER:
                     case KeyEvent.KEYCODE_ENTER:
