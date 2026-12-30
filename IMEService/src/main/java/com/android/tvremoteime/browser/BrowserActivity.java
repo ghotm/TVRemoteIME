@@ -25,10 +25,13 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.android.tvremoteime.http.HttpFetcher;
 
@@ -143,6 +146,19 @@ public class BrowserActivity extends Activity {
     private LinearLayout drawerContextBar;
     private LinearLayout drawerList;
     private ScrollView drawerScroll;
+    private LinearLayout playerHud;
+    private TextView hudTitle;
+    private TextView hudQualityText;
+    private TextView hudTime;
+    private TextView hudDuration;
+    private ProgressBar hudProgress;
+    private LinearLayout hudQualityRow;
+    private LinearLayout episodeSheet;
+    private TextView episodeSheetTitle;
+    private TextView episodeSheetMeta;
+    private ScrollView episodeScroll;
+    private GridLayout episodeGrid;
+    private final List<View> episodeViews = new ArrayList<>();
 
     private final List<ChannelItem> drawerItems = new ArrayList<>();
     private final List<View> drawerViews = new ArrayList<>();
@@ -166,6 +182,16 @@ public class BrowserActivity extends Activity {
     private int drawerSelected = -1;
     private int drawerFocusZone = 0; // 0=list 1=category tabs 2=group tabs
     private int pendingDrawerFocusZone = 0;
+    private boolean hudOpen = false;
+    private boolean episodeSheetOpen = false;
+    private int episodeSelectedIndex = -1;
+    private final Runnable hudRefreshRunnable = new Runnable() {
+        @Override public void run() {
+            if (!hudOpen) return;
+            refreshVideoHud();
+            if (root != null) root.postDelayed(this, 1000);
+        }
+    };
 
     private volatile PluginStore pluginStore;
     private volatile JSONArray pluginRuntime = new JSONArray();
@@ -585,6 +611,7 @@ public class BrowserActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         createWebView();
+        buildPlayerOverlays();
 
         drawerOverlay = new FrameLayout(this);
         drawerOverlay.setBackgroundColor(0x7A000000);
@@ -633,6 +660,426 @@ public class BrowserActivity extends Activity {
         });
 
         setContentView(root);
+    }
+
+    private android.graphics.drawable.GradientDrawable roundedBackground(int color, int radiusDp, int strokeColor) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(dp(1), strokeColor);
+        return g;
+    }
+
+    private void buildPlayerOverlays() {
+        // 播放控制层：播放中按 ↓ 显示
+        playerHud = new LinearLayout(this);
+        playerHud.setOrientation(LinearLayout.VERTICAL);
+        playerHud.setPadding(dp(20), dp(14), dp(20), dp(14));
+        playerHud.setBackground(roundedBackground(0xEE0B1118, 16, 0x334EA8E0));
+        playerHud.setVisibility(View.GONE);
+
+        LinearLayout hudTop = new LinearLayout(this);
+        hudTop.setOrientation(LinearLayout.HORIZONTAL);
+        hudTop.setGravity(Gravity.CENTER_VERTICAL);
+        hudTitle = new TextView(this);
+        hudTitle.setTextColor(Color.WHITE);
+        hudTitle.setTextSize(19);
+        hudTitle.setSingleLine(true);
+        hudTitle.setEllipsize(TextUtils.TruncateAt.END);
+        hudTop.addView(hudTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hudQualityText = new TextView(this);
+        hudQualityText.setTextColor(REQ_DRAWER_ACCENT);
+        hudQualityText.setTextSize(14);
+        hudTop.addView(hudQualityText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        playerHud.addView(hudTop, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        hudProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        hudProgress.setMax(1000);
+        hudProgress.setProgress(0);
+        LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+        progLp.setMargins(0, dp(10), 0, dp(6));
+        playerHud.addView(hudProgress, progLp);
+
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        hudTime = new TextView(this);
+        hudTime.setTextColor(REQ_DRAWER_SUB);
+        hudTime.setTextSize(13);
+        hudTime.setText("00:00");
+        timeRow.addView(hudTime, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hudDuration = new TextView(this);
+        hudDuration.setTextColor(REQ_DRAWER_SUB);
+        hudDuration.setTextSize(13);
+        hudDuration.setText("00:00");
+        timeRow.addView(hudDuration, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        playerHud.addView(timeRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        HorizontalScrollView qualityScroll = new HorizontalScrollView(this);
+        qualityScroll.setHorizontalScrollBarEnabled(false);
+        hudQualityRow = new LinearLayout(this);
+        hudQualityRow.setOrientation(LinearLayout.HORIZONTAL);
+        qualityScroll.addView(hudQualityRow, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qLp.setMargins(0, dp(8), 0, 0);
+        playerHud.addView(qualityScroll, qLp);
+
+        TextView hudHint = new TextView(this);
+        hudHint.setText("←→ 清晰度 · OK 播放/暂停 · ↑ 选集 · ↓ 收起");
+        hudHint.setTextColor(REQ_DRAWER_SUB);
+        hudHint.setTextSize(12);
+        hudHint.setPadding(0, dp(8), 0, 0);
+        playerHud.addView(hudHint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        hudLp.setMargins(dp(24), 0, dp(24), dp(24));
+        root.addView(playerHud, hudLp);
+
+        // 选集层：播放中按 ↑ 显示
+        episodeSheet = new LinearLayout(this);
+        episodeSheet.setOrientation(LinearLayout.VERTICAL);
+        episodeSheet.setPadding(dp(20), dp(16), dp(20), dp(14));
+        episodeSheet.setBackground(roundedBackground(0xF50B1118, 16, 0x334EA8E0));
+        episodeSheet.setVisibility(View.GONE);
+
+        LinearLayout sheetHead = new LinearLayout(this);
+        sheetHead.setOrientation(LinearLayout.HORIZONTAL);
+        sheetHead.setGravity(Gravity.CENTER_VERTICAL);
+        episodeSheetTitle = new TextView(this);
+        episodeSheetTitle.setTextColor(Color.WHITE);
+        episodeSheetTitle.setTextSize(19);
+        episodeSheetTitle.setSingleLine(true);
+        episodeSheetTitle.setEllipsize(TextUtils.TruncateAt.END);
+        sheetHead.addView(episodeSheetTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        episodeSheetMeta = new TextView(this);
+        episodeSheetMeta.setTextColor(REQ_DRAWER_SUB);
+        episodeSheetMeta.setTextSize(14);
+        sheetHead.addView(episodeSheetMeta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        episodeSheet.addView(sheetHead, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View sheetDivider = new View(this);
+        sheetDivider.setBackgroundColor(REQ_DRAWER_DIVIDER);
+        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        sdLp.setMargins(0, dp(10), 0, dp(4));
+        episodeSheet.addView(sheetDivider, sdLp);
+
+        episodeScroll = new ScrollView(this);
+        episodeScroll.setVerticalScrollBarEnabled(true);
+        episodeGrid = new GridLayout(this);
+        episodeGrid.setColumnCount(6);
+        episodeGrid.setUseDefaultMargins(false);
+        episodeGrid.setPadding(0, 0, 0, 0);
+        episodeScroll.addView(episodeGrid, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        episodeSheet.addView(episodeScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+
+        TextView sheetHint = new TextView(this);
+        sheetHint.setText("←→↑↓ 选择集数 · OK 播放 · 返回关闭");
+        sheetHint.setTextColor(REQ_DRAWER_SUB);
+        sheetHint.setTextSize(12);
+        sheetHint.setPadding(0, dp(8), 0, 0);
+        episodeSheet.addView(sheetHint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        sheetLp.setMargins(dp(24), 0, dp(24), dp(24));
+        root.addView(episodeSheet, sheetLp);
+    }
+
+    private void setPlayerOverlayVisibility() {
+        if (playerHud != null) {
+            playerHud.setVisibility(hudOpen && !drawerOpen && !episodeSheetOpen ? View.VISIBLE : View.GONE);
+        }
+        if (episodeSheet != null) {
+            episodeSheet.setVisibility(episodeSheetOpen && !drawerOpen ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void closePlayerOverlays() {
+        hudOpen = false;
+        episodeSheetOpen = false;
+        if (root != null) root.removeCallbacks(hudRefreshRunnable);
+        setPlayerOverlayVisibility();
+    }
+
+    private void openHud() {
+        if (drawerOpen) closeDrawer();
+        episodeSheetOpen = false;
+        hudOpen = true;
+        maybePullPlayerData();
+        rebuildHudQualities();
+        refreshVideoHud();
+        setPlayerOverlayVisibility();
+        if (root != null) {
+            root.removeCallbacks(hudRefreshRunnable);
+            root.postDelayed(hudRefreshRunnable, 1000);
+        }
+    }
+
+    private void closeHud() {
+        hudOpen = false;
+        if (root != null) root.removeCallbacks(hudRefreshRunnable);
+        setPlayerOverlayVisibility();
+    }
+
+    private void openEpisodeSheet() {
+        if (drawerOpen) closeDrawer();
+        if (!hasEpisodesCapability() && episodes.isEmpty()) {
+            Toast.makeText(this, "当前内容没有选集", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        hudOpen = false;
+        if (root != null) root.removeCallbacks(hudRefreshRunnable);
+        episodeSheetOpen = true;
+        maybePullPlayerData();
+        episodeSelectedIndex = findCurrentEpisodeIndex();
+        renderEpisodeSheet();
+        setPlayerOverlayVisibility();
+    }
+
+    private void closeEpisodeSheet() {
+        episodeSheetOpen = false;
+        setPlayerOverlayVisibility();
+    }
+
+    private boolean hasEpisodesCapability() {
+        return qjsHost != null && !TextUtils.isEmpty(currentPluginId)
+                && qjsHost.hasCapability(currentPluginId, "episodes");
+    }
+
+    private void maybePullPlayerData() {
+        if (TextUtils.isEmpty(currentPluginId) || qjsHost == null) return;
+        if (episodes.isEmpty() && episodesPullEpoch != pageEpoch && qjsHost.hasCapability(currentPluginId, "episodes")) {
+            episodesPullEpoch = pageEpoch;
+            pullList("episodes");
+        }
+        if (qualities.isEmpty() && qualitiesPullEpoch != pageEpoch && qjsHost.hasCapability(currentPluginId, "qualities")) {
+            qualitiesPullEpoch = pageEpoch;
+            pullList("qualities");
+        }
+    }
+
+    private void rebuildHudQualities() {
+        if (hudQualityRow == null) return;
+        hudQualityRow.removeAllViews();
+        if (qualities.isEmpty()) {
+            TextView tv = new TextView(this);
+            tv.setText("暂无清晰度信息");
+            tv.setTextColor(REQ_DRAWER_SUB);
+            tv.setTextSize(14);
+            tv.setPadding(dp(4), dp(6), dp(4), dp(6));
+            hudQualityRow.addView(tv);
+        } else {
+            for (int i = 0; i < qualities.size(); i++) {
+                final int idx = i;
+                TextView chip = new TextView(this);
+                chip.setText(qualities.get(i));
+                chip.setTextSize(14);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(14), dp(7), dp(14), dp(7));
+                chip.setSingleLine(true);
+                boolean active = i == currentQualityIndex;
+                chip.setTextColor(active ? Color.WHITE : Color.WHITE);
+                chip.setBackground(roundedBackground(active ? REQ_DRAWER_HIGHLIGHT : 0x22FFFFFF, 14,
+                        active ? REQ_DRAWER_ACCENT : 0x334EA8E0));
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { selectQuality(idx); }
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, 0, dp(8), 0);
+                hudQualityRow.addView(chip, lp);
+            }
+        }
+        if (hudQualityText != null) {
+            if (currentQualityIndex >= 0 && currentQualityIndex < qualities.size()) {
+                hudQualityText.setText("清晰度：" + qualities.get(currentQualityIndex));
+            } else {
+                hudQualityText.setText(qualities.isEmpty() ? "清晰度：--" : "清晰度：未识别");
+            }
+        }
+        if (hudTitle != null) {
+            hudTitle.setText(TextUtils.isEmpty(currentName) ? (TextUtils.isEmpty(currentUrl) ? "正在播放" : currentUrl) : currentName);
+        }
+    }
+
+    private void selectQuality(int index) {
+        if (index < 0 || index >= qualities.size()) return;
+        currentQualityIndex = index;
+        invokeCapability("setQuality", "[" + index + "]");
+        rebuildHudQualities();
+    }
+
+    private void cycleQuality(int delta) {
+        if (qualities.isEmpty()) {
+            maybePullPlayerData();
+            return;
+        }
+        int idx = currentQualityIndex < 0 ? 0 : currentQualityIndex;
+        idx = (idx + delta + qualities.size()) % qualities.size();
+        selectQuality(idx);
+    }
+
+    private void refreshVideoHud() {
+        if (webView == null || hudProgress == null) return;
+        String js = "(function(){try{var vs=document.querySelectorAll('video');var b=null,a=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();var ar=(r.width||0)*(r.height||0);if(ar>a){a=ar;b=vs[i];}}if(!b)return '';return JSON.stringify({t:b.currentTime||0,d:b.duration||0,p:!!b.paused});}catch(e){return '';}})()";
+        webView.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String value) {
+                if (!hudOpen || value == null) return;
+                String raw = value.trim();
+                try {
+                    Object v = new org.json.JSONTokener(raw).nextValue();
+                    if (v instanceof String) raw = (String) v;
+                    if (raw.isEmpty() || "null".equals(raw)) return;
+                    JSONObject o = new JSONObject(raw);
+                    double t = o.optDouble("t", 0);
+                    double d = o.optDouble("d", 0);
+                    if (!(d > 0)) d = 0;
+                    int max = hudProgress.getMax();
+                    hudProgress.setProgress(d > 0 ? (int) Math.max(0, Math.min(max, Math.round(max * t / d))) : 0);
+                    hudTime.setText(formatPlaybackTime(t));
+                    hudDuration.setText(formatPlaybackTime(d));
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private static String formatPlaybackTime(double seconds) {
+        if (seconds < 0 || Double.isNaN(seconds) || Double.isInfinite(seconds)) seconds = 0;
+        int total = (int) Math.floor(seconds);
+        int h = total / 3600;
+        int m = (total % 3600) / 60;
+        int s = total % 60;
+        if (h > 0) return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s);
+        return String.format(Locale.ROOT, "%02d:%02d", m, s);
+    }
+
+    private int findCurrentEpisodeIndex() {
+        if (episodes.isEmpty()) return -1;
+        String page = !TextUtils.isEmpty(currentPageUrl) ? currentPageUrl : currentUrl;
+        for (int i = 0; i < episodes.size(); i++) {
+            JSONObject ep = episodes.get(i);
+            if (ep == null) continue;
+            String url = ep.optString("url", "");
+            if (matchesChannel(page, url) || page.equals(url)) return i;
+        }
+        return 0;
+    }
+
+    private void renderEpisodeSheet() {
+        if (episodeGrid == null) return;
+        episodeGrid.removeAllViews();
+        episodeViews.clear();
+        if (episodeSheetTitle != null) {
+            episodeSheetTitle.setText("选集 · " + (TextUtils.isEmpty(currentName) ? "当前内容" : currentName));
+        }
+        if (episodes.isEmpty()) {
+            if (episodeSheetMeta != null) episodeSheetMeta.setText("正在加载选集…");
+            if (episodeScroll != null) episodeScroll.setVisibility(View.GONE);
+            return;
+        }
+        if (episodeScroll != null) episodeScroll.setVisibility(View.VISIBLE);
+        if (episodeSelectedIndex < 0 || episodeSelectedIndex >= episodes.size()) {
+            episodeSelectedIndex = findCurrentEpisodeIndex();
+            if (episodeSelectedIndex < 0) episodeSelectedIndex = 0;
+        }
+        for (int i = 0; i < episodes.size(); i++) {
+            final int idx = i;
+            JSONObject ep = episodes.get(i);
+            TextView cell = new TextView(this);
+            cell.setText(ep.optString("name", "第" + (i + 1) + "集"));
+            cell.setTextSize(14);
+            cell.setGravity(Gravity.CENTER);
+            cell.setSingleLine(true);
+            cell.setEllipsize(TextUtils.TruncateAt.END);
+            cell.setPadding(dp(6), dp(6), dp(6), dp(6));
+            cell.setMinHeight(dp(44));
+            cell.setBackground(roundedBackground(0x221E88E5, 8, 0x334EA8E0));
+            cell.setTextColor(Color.WHITE);
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    episodeSelectedIndex = idx;
+                    selectEpisode(idx);
+                }
+            });
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = 0;
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            episodeGrid.addView(cell, lp);
+            episodeViews.add(cell);
+        }
+        updateEpisodeSheetVisuals();
+        if (episodeSheetMeta != null) {
+            episodeSheetMeta.setText("第 " + (episodeSelectedIndex + 1) + " / " + episodes.size() + " 集");
+        }
+        final int target = episodeSelectedIndex;
+        if (episodeScroll != null) {
+            episodeScroll.post(new Runnable() {
+                @Override public void run() {
+                    if (target >= 0 && target < episodeViews.size()) {
+                        View t = episodeViews.get(target);
+                        episodeScroll.smoothScrollTo(0, Math.max(0, t.getTop() - dp(12)));
+                    }
+                }
+            });
+        }
+    }
+
+    private void updateEpisodeSheetVisuals() {
+        for (int i = 0; i < episodeViews.size(); i++) {
+            View cell = episodeViews.get(i);
+            boolean selected = i == episodeSelectedIndex;
+            cell.setBackground(roundedBackground(selected ? REQ_DRAWER_HIGHLIGHT : 0x221E88E5, 8,
+                    selected ? REQ_DRAWER_ACCENT : 0x334EA8E0));
+        }
+    }
+
+    private void moveEpisodeSelection(int delta) {
+        if (episodes.isEmpty()) return;
+        int cols = 6;
+        int next = episodeSelectedIndex + delta;
+        if (next < 0) next = 0;
+        if (next >= episodes.size()) next = episodes.size() - 1;
+        if (next == episodeSelectedIndex) return;
+        episodeSelectedIndex = next;
+        updateEpisodeSheetVisuals();
+        if (episodeSheetMeta != null) {
+            episodeSheetMeta.setText("第 " + (episodeSelectedIndex + 1) + " / " + episodes.size() + " 集");
+        }
+        if (episodeScroll != null && episodeSelectedIndex < episodeViews.size()) {
+            final View t = episodeViews.get(episodeSelectedIndex);
+            episodeScroll.post(new Runnable() {
+                @Override public void run() {
+                    int top = t.getTop();
+                    if (top < episodeScroll.getScrollY() + dp(12) ||
+                            top + t.getHeight() > episodeScroll.getScrollY() + episodeScroll.getHeight() - dp(12)) {
+                        episodeScroll.smoothScrollTo(0, Math.max(0, top - dp(12)));
+                    }
+                }
+            });
+        }
+    }
+
+    private void selectEpisode(int index) {
+        if (index < 0 || index >= episodes.size()) return;
+        JSONObject ep = episodes.get(index);
+        closePlayerOverlays();
+        invokeCapability("playEpisode", "[" + ep.toString() + "]");
     }
 
     private void createWebView() {
@@ -972,21 +1419,8 @@ public class BrowserActivity extends Activity {
             drawerSelected = -1;
             return;
         }
-        // 分区顺序：清晰度 → 选集 → 频道（无数据的分区不显示，频道分区始终存在）
-        if (!qualities.isEmpty()) {
-            addHeaderRow(DrawerRow.header("清晰度"), "清晰度", REQ_DRAWER_ACCENT, 17, 16, true);
-            for (int i = 0; i < qualities.size(); i++) {
-                addItemRow(DrawerRow.quality(i, qualities.get(i)));
-            }
-        }
-        if (!episodes.isEmpty()) {
-            addHeaderRow(DrawerRow.header("选集"), "选集", REQ_DRAWER_ACCENT, 17, 16, true);
-            for (int i = 0; i < episodes.size(); i++) {
-                JSONObject ep = episodes.get(i);
-                addItemRow(DrawerRow.episode(i, ep.optString("name", ""), ep.optString("url", ""), ep));
-            }
-        }
-        addHeaderRow(DrawerRow.header("频道"), "频道", REQ_DRAWER_ACCENT, 17, 16, true);
+        // 主菜单只展示分类/分组与影视、频道名称；清晰度和选集在播放浮层中处理
+        addHeaderRow(DrawerRow.header("影视 / 频道"), "影视 / 频道", REQ_DRAWER_ACCENT, 16, 14, true);
         rebuildDrawerTabs();
         drawerContextBar.removeAllViews();
         if (!drawerCategoryLabels.isEmpty()) {
@@ -1235,12 +1669,12 @@ public class BrowserActivity extends Activity {
     }
 
     private void openDrawer() {
+        closePlayerOverlays();
         refreshRuntime();
         loadChannels();
         refreshDynamicGroupsIfNeeded();
         selectDrawerTabsForChannel(currentUrl);
         buildDrawer();
-        maybePullDrawerData();
         selectCurrentChannelRow();
         drawerOpen = true;
         if (pendingDrawerFocusZone >= 0) {
@@ -1325,7 +1759,7 @@ public class BrowserActivity extends Activity {
                             if (validateEpisodeList(arr, parsed) == null && !parsed.isEmpty()) {
                                 episodes.addAll(parsed);
                                 episodesEpoch = pageEpoch;
-                                if (drawerOpen) rebuildDrawerPreserveSelection();
+                                if (episodeSheetOpen) renderEpisodeSheet();
                             } else {
                                 episodesPullEpoch = -1;
                             }
@@ -1335,7 +1769,7 @@ public class BrowserActivity extends Activity {
                             if (validateQualityList(arr, names, cur) == null && !names.isEmpty()) {
                                 qualities.addAll(names);
                                 qualitiesEpoch = pageEpoch;
-                                if (drawerOpen) rebuildDrawerPreserveSelection();
+                                if (hudOpen) rebuildHudQualities();
                             } else {
                                 qualitiesPullEpoch = -1;
                             }
@@ -1520,6 +1954,12 @@ public class BrowserActivity extends Activity {
     }
 
     private void activateSelectedDrawerRow() {
+        if (drawerFocusZone != 0) {
+            drawerFocusZone = 0;
+            updateDrawerHighlight();
+            rebuildDrawerFocusStructure();
+            return;
+        }
         if (drawerSelected < 0 || drawerSelected >= drawerRows.size()) return;
         DrawerRow r = drawerRows.get(drawerSelected);
         if (r.type == DrawerRow.TYPE_HEADER) return;
@@ -1578,7 +2018,8 @@ public class BrowserActivity extends Activity {
         qualitiesEpoch = -1;
         episodesPullEpoch = -1;
         qualitiesPullEpoch = -1;
-        if (drawerOpen) rebuildDrawerPreserveSelection();
+        if (hudOpen) rebuildHudQualities();
+        if (episodeSheetOpen) renderEpisodeSheet();
     }
 
     private void destroyPluginFrame() {
@@ -1602,6 +2043,7 @@ public class BrowserActivity extends Activity {
     private void openUrl(String url, boolean pushHistory, String pluginHint) {
         if (url != null) pageHeaderStore.resetForPage(url);
         if (TextUtils.isEmpty(url)) return;
+        closePlayerOverlays();
         url = url.trim();
         if (pushHistory && !TextUtils.isEmpty(currentUrl) && !currentUrl.equals(url)) {
             pushHistoryEntry(currentUrl, currentPluginId);
@@ -2076,7 +2518,54 @@ public class BrowserActivity extends Activity {
                         closeDrawer();
                         return true;
                 }
-            } else if (isPlaybackKey(keyCode)) {
+            } else if (episodeSheetOpen) {
+                switch (keyCode) {
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                        moveEpisodeSelection(-1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        moveEpisodeSelection(1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_UP:
+                        moveEpisodeSelection(-6);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_DOWN:
+                        moveEpisodeSelection(6);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_CENTER:
+                    case KeyEvent.KEYCODE_ENTER:
+                        if (event.getRepeatCount() == 0) selectEpisode(episodeSelectedIndex);
+                        return true;
+                    case KeyEvent.KEYCODE_BACK:
+                        closeEpisodeSheet();
+                        return true;
+                }
+            } else if (hudOpen) {
+                switch (keyCode) {
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                        cycleQuality(-1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        cycleQuality(1);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_UP:
+                        openEpisodeSheet();
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_DOWN:
+                        closeHud();
+                        return true;
+                    case KeyEvent.KEYCODE_BACK:
+                        closeHud();
+                        return true;
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                openHud();
+                return true;
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                openEpisodeSheet();
+                return true;
+            }
+            if (isPlaybackKey(keyCode)) {
                 // 播放控制键：交给页面 video（暂停/播放、快进/快退）
                 handlePlaybackKey(keyCode);
                 return true;
@@ -2346,7 +2835,7 @@ public class BrowserActivity extends Activity {
                 episodes.clear();
                 episodes.addAll(parsed);
                 episodesEpoch = pageEpoch;
-                if (drawerOpen) rebuildDrawerPreserveSelection();
+                if (episodeSheetOpen) renderEpisodeSheet();
             }
         });
         JSONObject out = new JSONObject();
@@ -2371,7 +2860,7 @@ public class BrowserActivity extends Activity {
                 qualities.addAll(names);
                 currentQualityIndex = cur[0];
                 qualitiesEpoch = pageEpoch;
-                if (drawerOpen) rebuildDrawerPreserveSelection();
+                if (hudOpen) rebuildHudQualities();
             }
         });
         JSONObject out = new JSONObject();
