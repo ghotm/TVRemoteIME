@@ -1245,33 +1245,49 @@ public class BrowserActivity extends Activity {
         final String pid = currentPluginId;
         qjsHost.callExport(pid, kind, "[]", "player", "", "", "{}", 5000, new QuickJsRuntimeHost.Callback() {
             @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
-                if (!ok) return;
+                if (!ok) {
+                    resetPullEpochIfStillSame(pid, kind);
+                    return;
+                }
                 try {
                     Object v = new org.json.JSONTokener(payloadJson == null ? "null" : payloadJson).nextValue();
-                    if (!(v instanceof JSONArray)) return;
+                    if (!(v instanceof JSONArray)) { resetPullEpochIfStillSame(pid, kind); return; }
                     final JSONArray arr = (JSONArray) v;
+                    if (arr.length() == 0) { resetPullEpochIfStillSame(pid, kind); return; }
                     runOnUiThread(new Runnable() { @Override public void run() {
                         if (!pid.equals(currentPluginId)) return;
                         if ("episodes".equals(kind) && episodes.isEmpty()) {
                             List<JSONObject> parsed = new ArrayList<>();
-                            if (validateEpisodeList(arr, parsed) == null) {
+                            if (validateEpisodeList(arr, parsed) == null && !parsed.isEmpty()) {
                                 episodes.addAll(parsed);
                                 episodesEpoch = pageEpoch;
                                 if (drawerOpen) rebuildDrawerPreserveSelection();
+                            } else {
+                                episodesPullEpoch = -1;
                             }
                         } else if ("qualities".equals(kind) && qualities.isEmpty()) {
                             List<String> names = new ArrayList<>();
                             int[] cur = new int[]{-1};
-                            if (validateQualityList(arr, names, cur) == null) {
+                            if (validateQualityList(arr, names, cur) == null && !names.isEmpty()) {
                                 qualities.addAll(names);
                                 qualitiesEpoch = pageEpoch;
                                 if (drawerOpen) rebuildDrawerPreserveSelection();
+                            } else {
+                                qualitiesPullEpoch = -1;
                             }
                         }
                     }});
-                } catch (Exception ignored) { }
+                } catch (Exception ignored) { resetPullEpochIfStillSame(pid, kind); }
             }
         });
+    }
+
+    private void resetPullEpochIfStillSame(final String pid, final String kind) {
+        runOnUiThread(new Runnable() { @Override public void run() {
+            if (!pid.equals(currentPluginId)) return;
+            if ("episodes".equals(kind)) episodesPullEpoch = -1;
+            else if ("qualities".equals(kind)) qualitiesPullEpoch = -1;
+        }});
     }
 
     private void selectCurrentChannelRow() {
@@ -1495,7 +1511,8 @@ public class BrowserActivity extends Activity {
                 rebuildWebView();
             }
         };
-        root.postDelayed(navWatchTimeout, 3000);
+        // 电视 WebView 首次导航/切换频道可能较慢；8 秒内未开始加载才判定无响应，避免误重建
+        root.postDelayed(navWatchTimeout, 8000);
     }
 
     private void cancelNavWatchdog() {
