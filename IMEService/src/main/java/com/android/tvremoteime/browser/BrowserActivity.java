@@ -69,10 +69,11 @@ public class BrowserActivity extends Activity {
 
     private static final String TAG = "BrowserActivity";
     private static volatile WeakReference<BrowserActivity> activeActivity;
-    private static final int REQ_DRAWER_BG = 0xE6101A24;
+    private static final int REQ_DRAWER_BG = 0xF20B1118;
     private static final int REQ_DRAWER_HIGHLIGHT = 0xFF1E88E5;
-    private static final int REQ_DRAWER_ACCENT = 0xFF4FC3F7;
-    private static final int REQ_DRAWER_SUB = 0xFF8FB8D8;
+    private static final int REQ_DRAWER_ACCENT = 0xFF63C7FF;
+    private static final int REQ_DRAWER_SUB = 0xFFA9C0D4;
+    private static final int REQ_DRAWER_DIVIDER = 0x334EA8E0;
 
     private static final int KERNEL_API_VERSION = 1;
     private static final int MAX_EPISODES = 200;
@@ -587,8 +588,10 @@ public class BrowserActivity extends Activity {
         drawer.setPadding(0, 0, 0, 0);
         drawerScroll.addView(drawer, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        drawerScroll.setVerticalScrollBarEnabled(true);
+        drawerScroll.setScrollbarFadingEnabled(false);
         FrameLayout.LayoutParams drawerLp = new FrameLayout.LayoutParams(
-                dp(320), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
+                dp(380), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
         drawerScroll.setVisibility(View.GONE);
         root.addView(drawerScroll, drawerLp);
 
@@ -868,13 +871,23 @@ public class BrowserActivity extends Activity {
 
     // ------------------------------------------------------------ 频道抽屉（三分区）
 
+    private void addDrawerBottomSpace() {
+        View spacer = new View(this);
+        spacer.setFocusable(false);
+        spacer.setClickable(false);
+        drawer.addView(spacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
+    }
+
     private void addHeaderRow(DrawerRow row, String text, int color, float size, int padTop, boolean bold) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(color);
         tv.setTextSize(size);
+        tv.setLetterSpacing(0.06f);
         if (bold) tv.setTypeface(null, android.graphics.Typeface.BOLD);
-        tv.setPadding(dp(16), dp(padTop), dp(16), dp(4));
+        tv.setPadding(dp(20), dp(padTop), dp(20), dp(6));
+        tv.setBackgroundColor(Color.TRANSPARENT);
         tv.setFocusable(false);
         tv.setClickable(false);
         drawer.addView(tv, new LinearLayout.LayoutParams(
@@ -889,10 +902,11 @@ public class BrowserActivity extends Activity {
         row.setText(data.name);
         row.setTextColor(Color.WHITE);
         row.setTextSize(18);
-        row.setPadding(dp(20), dp(12), dp(16), dp(12));
+        row.setPadding(dp(24), dp(14), dp(20), dp(14));
         row.setSingleLine(true);
         row.setEllipsize(TextUtils.TruncateAt.END);
         row.setBackgroundColor(Color.TRANSPARENT);
+        row.setSelected(false);
         row.setTag(Integer.valueOf(rowIndex));
         row.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -917,6 +931,7 @@ public class BrowserActivity extends Activity {
         if (drawerItems.isEmpty()) {
             addHeaderRow(DrawerRow.header("提示"), "请先在 Web 端插件管理安装插件",
                     REQ_DRAWER_SUB, 16, 20, false);
+            addDrawerBottomSpace();
             drawerSelected = -1;
             return;
         }
@@ -954,6 +969,7 @@ public class BrowserActivity extends Activity {
             if (!drawerGroups.isEmpty() && !grp.equals(selGroup)) continue;
             addItemRow(DrawerRow.channel(i, it.name, it.url, it.pluginId));
         }
+        addDrawerBottomSpace();
         updateDrawerHighlight();
     }
 
@@ -1049,7 +1065,7 @@ public class BrowserActivity extends Activity {
         hsv.setClickable(false);
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.HORIZONTAL);
-        ll.setPadding(dp(12), dp(6), dp(12), dp(6));
+        ll.setPadding(dp(14), dp(8), dp(14), dp(8));
         hsv.addView(ll, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView selectedView = null;
         for (int i = 0; i < labels.size(); i++) {
@@ -1058,7 +1074,7 @@ public class BrowserActivity extends Activity {
             t.setText(labels.get(i));
             t.setTextSize(16);
             t.setSingleLine(true);
-            t.setPadding(dp(16), dp(8), dp(16), dp(8));
+            t.setPadding(dp(16), dp(9), dp(16), dp(9));
             t.setTextColor(sel ? Color.WHITE : REQ_DRAWER_SUB);
             t.setTypeface(null, sel ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
             t.setBackgroundColor(sel ? REQ_DRAWER_HIGHLIGHT : Color.TRANSPARENT);
