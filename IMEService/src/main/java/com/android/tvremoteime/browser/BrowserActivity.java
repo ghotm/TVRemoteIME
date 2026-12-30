@@ -1077,9 +1077,14 @@ public class BrowserActivity extends Activity {
                     int target = ensureVisible.getLeft() + ll.getLeft();
                     int centered = target - (viewWidth - ensureVisible.getWidth()) / 2;
                     if (centered < 0) centered = 0;
-                    int maxScroll = Math.max(0, ll.getWidth() - viewWidth + ll.getPaddingLeft() + ll.getPaddingRight());
+                    int maxScroll = Math.max(0, ll.getWidth() + ll.getPaddingLeft() + ll.getPaddingRight() - viewWidth);
                     if (centered > maxScroll) centered = maxScroll;
-                    hsv.scrollTo(centered, 0);
+                    final int targetScroll = centered;
+                    hsv.post(new Runnable() {
+                        @Override public void run() {
+                            hsv.scrollTo(targetScroll, 0);
+                        }
+                    });
                 }
             };
             hsv.post(scrollSelected);
