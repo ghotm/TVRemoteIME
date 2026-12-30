@@ -1064,15 +1064,25 @@ public class BrowserActivity extends Activity {
         }
         final TextView ensureVisible = selectedView;
         if (ensureVisible != null) {
-            hsv.post(new Runnable() {
+            final int[] attempts = new int[]{0};
+            final Runnable scrollSelected = new Runnable() {
                 @Override public void run() {
-                    if (hsv.getWidth() <= 0) return;
+                    if (!hsv.isAttachedToWindow()) return;
+                    int viewWidth = hsv.getWidth();
+                    if ((viewWidth <= 0 || ensureVisible.getWidth() <= 0) && attempts[0]++ < 30) {
+                        hsv.postDelayed(this, 50);
+                        return;
+                    }
+                    if (viewWidth <= 0 || ensureVisible.getWidth() <= 0) return;
                     int target = ensureVisible.getLeft() + ll.getLeft();
-                    int centered = target - (hsv.getWidth() - ensureVisible.getWidth()) / 2;
+                    int centered = target - (viewWidth - ensureVisible.getWidth()) / 2;
                     if (centered < 0) centered = 0;
-                    hsv.smoothScrollTo(centered, 0);
+                    int maxScroll = Math.max(0, ll.getWidth() - viewWidth + ll.getPaddingLeft() + ll.getPaddingRight());
+                    if (centered > maxScroll) centered = maxScroll;
+                    hsv.scrollTo(centered, 0);
                 }
-            });
+            };
+            hsv.post(scrollSelected);
         }
         hsv.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
