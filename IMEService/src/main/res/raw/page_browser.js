@@ -93,6 +93,7 @@
       var debugError = ref('');
       var debugTimer = null;
       var forceStopBusy = ref(false);
+      var rebuildBusy = ref(false);
       var drmProbeBusy = ref(false);
       var drmProbeText = ref('');
       var drmProbeError = ref('');
@@ -351,6 +352,17 @@
             if (!d) return;
             if (isOk(d)) api.toast.ok(d.msg || '已强制结束 WebView');
             else api.toast.err('结束失败：' + msgOf(d, '未知错误'));
+          });
+        }).catch(function () { });
+      }
+      function rebuildWebView() {
+        confirmBox('确定在电视端重建当前网页视频 WebView 吗？当前页面会被销毁并在原频道重新加载，适合渲染进程崩溃后恢复。', '重建 WebView').then(function () {
+          rebuildBusy.value = true;
+          api.post(api.urls.browserWebviewRebuild, {}, { timeout: 15000 }).then(function (d) {
+            rebuildBusy.value = false;
+            if (!d) return;
+            if (isOk(d)) api.toast.ok(d.msg || '已重建 WebView');
+            else api.toast.err('重建失败：' + msgOf(d, '未知错误'));
           });
         }).catch(function () { });
       }
@@ -795,7 +807,7 @@
         // 清除登录态
         clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
         debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug,
-        forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView,
+        forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView, rebuildBusy: rebuildBusy, rebuildWebView: rebuildWebView,
         drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm
       };
     },
@@ -1035,8 +1047,9 @@
 
       '  <template v-else-if="view === \'debug\'">' +
       '    <tv-card title="WebView 控制" icon="Warning">' +
-      '      <p class="tv-hint-text">当电视端网页视频卡死或无响应时，可在这里强制销毁并关闭当前 WebView 页面。</p>' +
+      '      <p class="tv-hint-text">当电视端网页视频卡死、渲染进程崩溃或无响应时，可重建当前 WebView 实例并重新加载原频道，或强制关闭当前页面。</p>' +
       '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" type="primary" :loading="rebuildBusy" @click="rebuildWebView"><tv-icon name="Refresh" :size="18"/> 重建 WebView</el-button>' +
       '        <el-button size="large" type="danger" :loading="forceStopBusy" @click="forceStopWebView"><tv-icon name="Delete" :size="18"/> 强制结束 WebView</el-button>' +
       '      </div>' +
       '    </tv-card>' +

@@ -12,7 +12,10 @@
 - 页面能力调用、超时、错误码；
 - 插件源码调用栈；
 - `pageHeaders` 缺失警告；
-- 当前 WebView 强制结束按钮；
+- WebView 控制：
+  - 「重建 WebView」：销毁当前 WebView 实例并重新加载原频道，适合渲染进程崩溃或页面卡死；
+  - 「强制结束 WebView」：关闭当前页面；
+- WebView 渲染进程崩溃记录（`pluginId=browser`、`mode=webview`、`event=render-process-gone`）与手动重建记录（`event=rebuild`）；
 - DRM/Widevine 能力检测。
 
 ## 2. 日志
@@ -45,8 +48,8 @@ adb shell screencap -p /sdcard/screen.png
 
 ## 5. WebView 问题
 
-- 页面无响应：调试页点「强制结束 WebView」；
-- 页面加载超时：查看是否触发导航看门狗重建；
+- 页面无响应或渲染进程崩溃：不再自动重建，调试页点「重建 WebView」手动恢复；仍不行再点「强制结束 WebView」；
+- 页面长时间不加载：查看 WebView 调试日志和 `adb logcat -s chromium`，确认是否站点/网络/渲染崩溃；
 - 页面弹出登录/会员层：确认插件是否声明 `onPopup` 或 `popupCloseSelectors`;
 - 播放页不能全屏：优先检查通用 video 全屏，再在插件 `fullscreen` 中补站点按钮；
 - 页面提示 DRM 加密等级低：用「DRM 能力检测」查看设备 Widevine 等级和 WebView EME。

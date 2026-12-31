@@ -138,6 +138,10 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(BrowserActivity.forceFinishActive()
                             ? messageJson("ok", "已强制结束 WebView").toString()
                             : errorJson("当前没有打开的网页视频页面").toString());
+                case "/browser/webview/rebuild":
+                    return jsonResponse(BrowserActivity.rebuildActiveWebView()
+                            ? messageJson("ok", "已重建 WebView 并重新加载当前页面").toString()
+                            : errorJson("当前没有打开的网页视频页面").toString());
                 case "/browser/webview/drmProbe": {
                     JSONObject out = new JSONObject();
                     out.put("code", "ok");
