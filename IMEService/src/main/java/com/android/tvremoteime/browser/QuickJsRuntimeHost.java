@@ -280,9 +280,43 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                         if (hasCapability(e, "onPageLoaded")) {
                             callExportInternal(e, "onPageLoaded", "[]", "player", "", "", "{}", 10000, null);
                         }
-                        if (hasCapability(e, "pickVideo")) {
-                            callExportInternal(e, "pickVideo", "[]", "player", "", "", "{}", 5000, null);
-                        }
+                        requestVideoPicker(e);
+                    }
+                });
+            }
+        });
+    }
+
+    /** 调用插件的 getVideo/pickVideo 钩子，把返回的选择器或句柄交给 Page Agent 作为主 video。 */
+    private void requestVideoPicker(final ContextEntry e) {
+        final String method;
+        if (hasCapability(e, "getVideo")) method = "getVideo";
+        else if (hasCapability(e, "pickVideo")) method = "pickVideo";
+        else return;
+        callExportInternal(e, method, "[]", "player", "", "", "{}", 5000, new Callback() {
+            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                if (!ok || payloadJson == null) return;
+                String trimmed = payloadJson.trim();
+                if (trimmed.isEmpty() || "null".equals(trimmed) || trimmed.length() > 4096) return;
+                try {
+                    Object v = new org.json.JSONTokener(trimmed).nextValue();
+                    if (v == null || JSONObject.NULL.equals(v)) return;
+                    if (!(v instanceof String || v instanceof JSONObject)) return;
+                } catch (Exception ignored) { return; }
+                PageAgentBridge pb = pageBridge;
+                if (pb != null && e.pluginId.equals(pb.currentPluginId())) pb.setVideoOverride(trimmed);
+            }
+        });
+    }
+
+    /** 页面内容变化或打开播放浮层时，让插件重新选择主 video。 */
+    public void requestVideoPicker(final String pluginId) {
+        if (pluginId == null || pluginId.isEmpty()) return;
+        hostHandler.post(new Runnable() {
+            @Override public void run() {
+                withContext(pluginId, new ContextCallback() {
+                    @Override public void onReady(ContextEntry e) {
+                        if (e != null) requestVideoPicker(e);
                     }
                 });
             }

@@ -21,4 +21,7 @@ public interface PageAgentBridge {
 
     /** 当前页面同站记录器中的请求头值；无记录返回 null（不暴露给插件 JS，只由宿主请求附加）。 */
     default String pageHeader(String url, String name) { return null; }
+
+    /** 设置插件返回的主 video 选择器或 DOM 句柄（JSON 字面量：字符串或 {"__handle":"..."}）。 */
+    default void setVideoOverride(String rawJson) { }
 }

@@ -435,6 +435,19 @@ public class BrowserActivity extends Activity {
         @Override public boolean isPageReady() { return pageReady && webView != null; }
         @Override public String currentPluginId() { return currentPluginId; }
         @Override public String pageHeader(String url, String name) { return pageHeaderStore.get(url, name); }
+        @Override public void setVideoOverride(final String rawJson) {
+            if (webView == null || TextUtils.isEmpty(rawJson)) return;
+            final String safe = rawJson.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (webView != null) {
+                            webView.evaluateJavascript("window.__tvPageAgent&&window.__tvPageAgent.setVideo(" + safe + ")", null);
+                        }
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
     }
 
     /** 调试页手动强制结束当前 WebView 页面；无活动页面时返回 false。 */
@@ -819,6 +832,7 @@ public class BrowserActivity extends Activity {
         if (drawerOpen) closeDrawer();
         episodeSheetOpen = false;
         hudOpen = true;
+        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
         maybePullPlayerData();
         rebuildHudQualities();
         refreshVideoHud();
@@ -844,6 +858,7 @@ public class BrowserActivity extends Activity {
         hudOpen = false;
         if (root != null) root.removeCallbacks(hudRefreshRunnable);
         episodeSheetOpen = true;
+        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
         maybePullPlayerData();
         episodeSelectedIndex = findCurrentEpisodeIndex();
         renderEpisodeSheet();
@@ -935,7 +950,7 @@ public class BrowserActivity extends Activity {
 
     private void refreshVideoHud() {
         if (webView == null || hudProgress == null) return;
-        String js = "(function(){try{var vs=document.querySelectorAll('video');var b=null,a=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();var ar=(r.width||0)*(r.height||0);if(ar>a){a=ar;b=vs[i];}}if(!b)return '';return JSON.stringify({t:b.currentTime||0,d:b.duration||0,p:!!b.paused});}catch(e){return '';}})()";
+        String js = "(function(){try{var st=(window.__tvPageAgent&&window.__tvPageAgent.getVideoState)?window.__tvPageAgent.getVideoState():'';if(st){var o=JSON.parse(st);return JSON.stringify({t:o.currentTime||0,d:o.duration||0,p:!!o.paused});}var vs=document.querySelectorAll('video');var b=null,a=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();var ar=(r.width||0)*(r.height||0);if(ar>a){a=ar;b=vs[i];}}if(!b)return '';return JSON.stringify({t:b.currentTime||0,d:b.duration||0,p:!!b.paused});}catch(e){return '';}})()";
         webView.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
             @Override public void onReceiveValue(String value) {
                 if (!hudOpen || value == null) return;
@@ -2745,6 +2760,7 @@ public class BrowserActivity extends Activity {
                     previousPageUrl = e.optString("prevUrl", currentPageUrl);
                     currentPageUrl = url;
                     pageHeaderStore.resetForPage(url);
+                    if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
                 }
             } else if ("popup".equals(ev)) {
                 JSONObject info = e.optJSONObject("popup");
