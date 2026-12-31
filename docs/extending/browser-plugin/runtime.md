@@ -84,6 +84,8 @@ if (v.found) {
 
 主 video 默认取面积最大的可见 `<video>`（含开放 shadow DOM）。插件可实现 `pickVideo(ctx)` 返回选择器字符串、DOM 句柄，或包含 video 的容器选择器，宿主会让 Page Agent 优先使用该 video，找不到时回退默认查找。
 
+返回结果会写入调试日志 `pickVideo-result`：命中为 `ok`，插件返回空/无效或页面已切换为 `empty` / `null` / `invalid-json` / `stale`，插件抛错或超时记录对应错误码。
+
 ## ctx.http.request(url, opts)
 
 用于发起网络请求。

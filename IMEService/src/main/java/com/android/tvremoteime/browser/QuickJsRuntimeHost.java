@@ -73,6 +73,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     private final AtomicInteger callSeq = new AtomicInteger(1);
     private final Map<String, PendingInvocation> pending = new HashMap<>();
     private final Map<String, List<ContextCallback>> contextWaiters = new HashMap<>();
+    private volatile String lastPickVideoSummary = "";
     private final Map<String, ScheduledFuture<?>> timers = new HashMap<>();
     private final Map<String, ArrayDeque<Long>> requestTimes = new HashMap<>();
     private int inFlightRequests = 0;
@@ -136,6 +137,8 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             }
         });
     }
+
+    public static QuickJsRuntimeHost getCachedInstance() { return INSTANCE; }
 
     public static QuickJsRuntimeHost getInstance(Context context) {
         if (INSTANCE == null) {
@@ -277,8 +280,17 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                 withContext(pluginId, new ContextCallback() {
                     @Override public void onReady(final ContextEntry e) {
                         if (e == null) return;
+                        debugLog.add(e.pluginId, "player", "page", "page-ready", "", "pageEpoch=" + pageEpoch, "", "");
                         if (hasCapability(e, "onPageLoaded")) {
-                            callExportInternal(e, "onPageLoaded", "[]", "player", "", "", "{}", 10000, null);
+                            debugLog.add(e.pluginId, "player", "page", "onPageLoaded", "", "开始调用 pageEpoch=" + pageEpoch, "", "");
+                            callExportInternal(e, "onPageLoaded", "[]", "player", "", "", "{}", 10000, new Callback() {
+                                @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                                    debugLog.add(e.pluginId, "player", "page", "onPageLoaded-result",
+                                            ok ? "ok" : (code == null ? "error" : code),
+                                            ok ? "pageEpoch=" + pageEpoch : "pageEpoch=" + pageEpoch + " " + (message == null ? "" : message),
+                                            stack == null ? "" : stack, "");
+                                }
+                            });
                         }
                         requestVideoPicker(e);
                     }
@@ -294,19 +306,55 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         else return;
         callExportInternal(e, method, "[]", "player", "", "", "{}", 5000, new Callback() {
             @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
-                if (!ok || payloadJson == null) return;
-                String trimmed = payloadJson.trim();
-                if (trimmed.isEmpty() || "null".equals(trimmed) || trimmed.length() > 4096) return;
+                if (!ok) {
+                    lastPickVideoSummary = "error:" + (code == null ? "" : code);
+                    debugLog.add(e.pluginId, "player", "video", "pickVideo-result", code == null ? "error" : code,
+                            "pickVideo 调用失败：" + (message == null ? "" : message), stack == null ? "" : stack, "");
+                    return;
+                }
+                String trimmed = payloadJson == null ? "" : payloadJson.trim();
+                if (trimmed.isEmpty() || "null".equals(trimmed) || trimmed.length() > 4096) {
+                    lastPickVideoSummary = "fallback:empty";
+                    debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "empty",
+                            "pickVideo 返回空，回退通用 video 查找", "", "");
+                    return;
+                }
                 try {
                     Object v = new org.json.JSONTokener(trimmed).nextValue();
-                    if (v == null || JSONObject.NULL.equals(v)) return;
-                    if (!(v instanceof String || v instanceof JSONObject)) return;
-                } catch (Exception ignored) { return; }
+                    if (v == null || JSONObject.NULL.equals(v)) {
+                        lastPickVideoSummary = "fallback:null";
+                        debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "null",
+                                "pickVideo 未命中，回退通用 video 查找", "", "");
+                        return;
+                    }
+                    if (!(v instanceof String || v instanceof JSONObject)) {
+                        lastPickVideoSummary = "fallback:invalid-type";
+                        debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "invalid-type",
+                                "pickVideo 返回值类型无效，回退通用 video 查找", "", "");
+                        return;
+                    }
+                } catch (Exception ex) {
+                    lastPickVideoSummary = "fallback:invalid-json";
+                    debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "invalid-json",
+                            "pickVideo 返回结果无法解析，回退通用 video 查找", "", "");
+                    return;
+                }
                 PageAgentBridge pb = pageBridge;
-                if (pb != null && e.pluginId.equals(pb.currentPluginId())) pb.setVideoOverride(trimmed);
+                if (pb != null && e.pluginId.equals(pb.currentPluginId())) {
+                    pb.setVideoOverride(trimmed);
+                    lastPickVideoSummary = "ok:" + trimmed;
+                    debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "ok",
+                            "pickVideo 命中并应用：" + trimmed, "", "");
+                } else {
+                    lastPickVideoSummary = "stale";
+                    debugLog.add(e.pluginId, "player", "video", "pickVideo-result", "stale",
+                            "pickVideo 返回但页面已切换插件，忽略", "", "");
+                }
             }
         });
     }
+
+    public String getLastPickVideoSummary() { return lastPickVideoSummary; }
 
     /** 页面内容变化或打开播放浮层时，让插件重新选择主 video。 */
     public void requestVideoPicker(final String pluginId) {

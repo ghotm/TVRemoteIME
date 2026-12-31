@@ -110,7 +110,15 @@ public class BrowserRequestProcesser implements RequestProcesser {
                         out.put("now", DebugLogStore.getInstance().nextSince());
                         out.put("nextSince", DebugLogStore.getInstance().nextSince());
                         out.put("logs", DebugLogStore.getInstance().query(since, params.get("pluginId"), params.get("mode"), limit));
-                        out.put("active", new JSONObject());
+                        JSONObject active = new JSONObject();
+                        try {
+                            QuickJsRuntimeHost qh = QuickJsRuntimeHost.getCachedInstance();
+                            if (qh != null) {
+                                active.put("pluginId", qh.currentPluginId());
+                                active.put("pickVideo", qh.getLastPickVideoSummary());
+                            }
+                        } catch (Exception ignored) { }
+                        out.put("active", active);
                         return jsonResponse(out.toString());
                     }
                     case "/browser/debug/source":

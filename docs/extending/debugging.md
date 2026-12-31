@@ -12,6 +12,7 @@
 - 页面能力调用、超时、错误码；
 - 插件源码调用栈；
 - `pageHeaders` 缺失警告；
+- 页面就绪与插件钩子：`page-ready`、`onPageLoaded`、`onPageLoaded-result`、`pickVideo-result`（`ok` / `empty` / `null` / `invalid-json` / `stale` / 错误码）；
 - WebView 控制：
   - 「重建 WebView」：销毁当前 WebView 实例并重新加载原频道，适合渲染进程崩溃或页面卡死；
   - 「强制结束 WebView」：关闭当前页面；
