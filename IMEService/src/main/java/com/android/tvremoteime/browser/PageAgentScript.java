@@ -14,6 +14,7 @@ var MANUAL_PAUSE=false,lastEndedAt=0;
 var handles={},handleSeq=0,waitActive=0,videoOverride=null;
 var SEL_BAD={34:1,39:1,92:1,60:1,62:1,13:1,10:1};
 function visible(el){try{var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}catch(e){return false;}}
+function collectVideos(root,out){try{var vs=root.querySelectorAll('video');for(var i=0;i<vs.length;i++)out.push(vs[i]);}catch(e){}try{var els=root.querySelectorAll('*');for(var j=0;j<els.length;j++){var sr=els[j].shadowRoot;if(sr)collectVideos(sr,out);}}catch(e2){}}
 function findVideo(){
   try{
     if(videoOverride){
@@ -24,7 +25,7 @@ function findVideo(){
       if(ov&&visible(ov))return ov;
     }
   }catch(e){}
-  var vs=document.querySelectorAll('video');var best=null,area=0;
+  var vs=[];collectVideos(document,vs);var best=null,area=0;
   for(var i=0;i<vs.length;i++){if(!visible(vs[i]))continue;try{var r=vs[i].getBoundingClientRect();var a=r.width*r.height;if(a>area){area=a;best=vs[i];}}catch(e){}}
   if(!best){for(var j=0;j<vs.length;j++){try{var r2=vs[j].getBoundingClientRect();var a2=r2.width*r2.height;if(a2>area){area=a2;best=vs[j];}}catch(e){}}}
   return best;
@@ -141,6 +142,7 @@ function finish(callId,r){
 window.__tvPageAgent={
   setVideo:function(v){try{videoOverride=(v===undefined?null:v);}catch(e){videoOverride=null;}},
   getVideoState:function(){try{return JSON.stringify(videoState(findVideo()));}catch(e){return '';}},
+  currentVideo:function(){try{return findVideo()||null;}catch(e){return null;}},
   call:function(callId,op,argsJson){
     var args={};try{args=JSON.parse(argsJson||'{}')||{};}catch(e){}
     op=String(op||'');
