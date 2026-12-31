@@ -331,6 +331,14 @@
         api.toast.ok(autoNext.value ? '已开启自动连播下一集（下次打开频道生效）' : '已关闭自动连播下一集（下次打开频道生效）');
       }
 
+      function fmtLogTime(ms) {
+        try {
+          var d = new Date(Number(ms) || 0);
+          function p2(n) { return (n < 10 ? '0' : '') + n; }
+          function p3(n) { return (n < 10 ? '00' : (n < 100 ? '0' : '')) + n; }
+          return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()) + '.' + p3(d.getMilliseconds());
+        } catch (e) { return ''; }
+      }
       function loadDebug() {
         debugLoading.value = true; debugError.value = '';
         api.get(api.urls.browserDebug, { since: 0, limit: 200 }, { timeout: 20000, silent: true }).then(function (d) {
@@ -806,7 +814,7 @@
         installLocalZip: installLocalZip, installLocalUrl: installLocalUrl,
         // 清除登录态
         clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
-        debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug,
+        debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug, fmtLogTime: fmtLogTime,
         forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView, rebuildBusy: rebuildBusy, rebuildWebView: rebuildWebView,
         drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm
       };
@@ -1072,7 +1080,7 @@
       '      <div v-if="!debugLogs.length" class="tv-hint-text">暂无调试日志</div>' +
       '      <div v-else class="tv-browser-debug-list">' +
       '        <div v-for="l in debugLogs" :key="l.seq" class="tv-browser-debug-row">' +
-      '          <div class="tv-browser-debug-meta">{{ l.pluginId || \'-\' }} · {{ l.mode }} · {{ l.phase }} · {{ l.event }} · {{ l.code || \'ok\' }}</div>' +
+      '          <div class="tv-browser-debug-meta">{{ fmtLogTime(l.time) }} · {{ l.pluginId || \'-\' }} · {{ l.mode }} · {{ l.phase }} · {{ l.event }} · {{ l.code || \'ok\' }}</div>' +
       '          <div class="tv-browser-debug-msg">{{ l.message }}</div>' +
       '          <div v-if="l.stack" class="tv-browser-debug-stack">{{ l.stack }}</div>' +
       '        </div>' +
