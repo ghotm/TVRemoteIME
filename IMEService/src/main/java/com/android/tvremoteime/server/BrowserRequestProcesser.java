@@ -76,6 +76,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/catalog/refresh":
                 case "/browser/debug/clear":
                 case "/browser/webview/forceStop":
+                case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
                     return true;
             }
