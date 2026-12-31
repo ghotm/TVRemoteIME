@@ -38,8 +38,7 @@
 | `next` | `ctx` | 下一集/下一个 |
 | `prev` | `ctx` | 上一集/上一个 |
 | `fullscreen` | `ctx` | 全屏 |
-| `getVideo` | `ctx` | 返回主 video 的选择器或 DOM 句柄（优先） |
-| `pickVideo` | `ctx` | 兼容旧名称，语义同 `getVideo` |
+| `pickVideo` | `ctx` | 返回主 video 的选择器、DOM 句柄，或包含 video 的容器选择器 |
 | `episodes` | `ctx` | 拉取选集列表 |
 | `playEpisode` | `ctx, ep` | 切换选集 |
 | `qualities` | `ctx` | 拉取清晰度列表 |

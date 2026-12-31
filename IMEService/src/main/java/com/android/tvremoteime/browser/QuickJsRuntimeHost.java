@@ -287,11 +287,10 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         });
     }
 
-    /** 调用插件的 getVideo/pickVideo 钩子，把返回的选择器或句柄交给 Page Agent 作为主 video。 */
+    /** 调用插件的 pickVideo 钩子，把返回的选择器或句柄交给 Page Agent 作为主 video。 */
     private void requestVideoPicker(final ContextEntry e) {
         final String method;
-        if (hasCapability(e, "getVideo")) method = "getVideo";
-        else if (hasCapability(e, "pickVideo")) method = "pickVideo";
+        if (hasCapability(e, "pickVideo")) method = "pickVideo";
         else return;
         callExportInternal(e, method, "[]", "player", "", "", "{}", 5000, new Callback() {
             @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
