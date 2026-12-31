@@ -1150,8 +1150,8 @@ public class BrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
-        // 使用桌面版 Chrome UA：平台手机网页版对普通 Android WebView UA 更易触发风控/降级
-        ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        // 使用系统 WebView 默认 UA，避免站点按 UA 下发新版本 API 导致旧内核播放器初始化失败
+        ws.setUserAgentString("");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
