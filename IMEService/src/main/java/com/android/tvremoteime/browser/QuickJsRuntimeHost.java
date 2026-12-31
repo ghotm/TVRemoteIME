@@ -195,13 +195,21 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             @Override public void run() {
                 withContext(pluginId, new ContextCallback() {
                     @Override public void onReady(final ContextEntry entry) {
+                        final Callback cb = callback == null ? null : new Callback() {
+                            @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                                debugLog.add(pluginId, mode == null || mode.isEmpty() ? "player" : mode, "invoke",
+                                        exportName + "-result", ok ? "" : (code == null ? "error" : code),
+                                        ok ? "" : (message == null ? "" : message), stack == null ? "" : stack, "");
+                                callback.onResult(ok, payloadJson, code, message, stack);
+                            }
+                        };
                         if (entry == null) {
-                            callback.onResult(false, "", "plugin-not-loaded", "插件上下文不可用", "");
+                            if (cb != null) cb.onResult(false, "", "plugin-not-loaded", "插件上下文不可用", "");
                             return;
                         }
                         entry.lastUsedAt = System.currentTimeMillis();
                         String callId = "c" + entry.id + "_" + callSeq.getAndIncrement();
-                        final PendingInvocation inv = new PendingInvocation(callId, entry.id, callback);
+                        final PendingInvocation inv = new PendingInvocation(callId, entry.id, cb);
                         pending.put(callId, inv);
                         if (timeoutMs > 0) {
                             inv.timeout = timerExecutor.schedule(new Runnable() {
@@ -292,7 +300,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                                 }
                             });
                         }
-                        requestVideoPicker(e);
+                        requestVideoPicker(e, "page-ready");
                     }
                 });
             }
@@ -300,10 +308,11 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
     }
 
     /** 调用插件的 pickVideo 钩子，把返回的选择器或句柄交给 Page Agent 作为主 video。 */
-    private void requestVideoPicker(final ContextEntry e) {
+    private void requestVideoPicker(final ContextEntry e, final String reason) {
         final String method;
         if (hasCapability(e, "pickVideo")) method = "pickVideo";
         else return;
+        debugLog.add(e.pluginId, "player", "video", "pickVideo-request", "", reason == null ? "" : reason, "", "");
         callExportInternal(e, method, "[]", "player", "", "", "{}", 5000, new Callback() {
             @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
                 if (!ok) {
@@ -356,14 +365,14 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
 
     public String getLastPickVideoSummary() { return lastPickVideoSummary; }
 
-    /** 页面内容变化或打开播放浮层时，让插件重新选择主 video。 */
-    public void requestVideoPicker(final String pluginId) {
+    /** 页面内容变化或打开播放浮层时，让插件重新选择主 video。reason 会记入调试日志。 */
+    public void requestVideoPicker(final String pluginId, final String reason) {
         if (pluginId == null || pluginId.isEmpty()) return;
         hostHandler.post(new Runnable() {
             @Override public void run() {
                 withContext(pluginId, new ContextCallback() {
                     @Override public void onReady(ContextEntry e) {
-                        if (e != null) requestVideoPicker(e);
+                        if (e != null) requestVideoPicker(e, reason);
                     }
                 });
             }
@@ -745,6 +754,13 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
                     code = (e instanceof HostError) ? ((HostError) e).code : "plugin-error";
                     message = e.getMessage() == null ? e.toString() : e.getMessage();
                     result = null;
+                }
+                if (!ok) {
+                    boolean probeMiss = "dom.query".equals(method) && "not-found".equals(code);
+                    if (!probeMiss) {
+                        debugLog.add(entry.pluginId, "player", "ctx", "ctx-error", code,
+                                method + "：" + message, "", "");
+                    }
                 }
                 final String payload = ok ? (result == null ? "null" : result.toString())
                         : errorJson(code, message).toString();

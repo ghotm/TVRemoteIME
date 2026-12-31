@@ -19,6 +19,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -197,6 +198,7 @@ public class BrowserActivity extends Activity {
     private volatile JSONArray pluginRuntime = new JSONArray();
     private volatile Map<String, Set<String>> pluginDomains = new HashMap<>();
     private volatile String currentPluginId = "";
+    private volatile long pageStartAt = 0;
     private final PageHeaderStore pageHeaderStore = new PageHeaderStore();
     private volatile ChannelItem currentChannel;
     private volatile boolean pageReady = false;
@@ -459,6 +461,8 @@ public class BrowserActivity extends Activity {
                     if (a.qjsHost != null) a.qjsHost.clearPageBridge(a.pageBridge);
                     a.pageHeaderStore.clear();
                     a.destroyWebViewNow();
+                    DebugLogStore.getInstance().add("browser", "webview", "webview", "force-stop", "manual",
+                            "调试页强制结束 WebView：" + (a.currentUrl == null ? "" : a.currentUrl), "", "");
                 } catch (Exception ignored) { }
                 try { a.finish(); } catch (Exception ignored) { }
             }
@@ -863,7 +867,7 @@ public class BrowserActivity extends Activity {
         if (drawerOpen) closeDrawer();
         episodeSheetOpen = false;
         hudOpen = true;
-        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
+        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId, "hud");
         maybePullPlayerData();
         rebuildHudQualities();
         refreshVideoHud();
@@ -889,7 +893,7 @@ public class BrowserActivity extends Activity {
         hudOpen = false;
         if (root != null) root.removeCallbacks(hudRefreshRunnable);
         episodeSheetOpen = true;
-        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
+        if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId, "episode-sheet");
         maybePullPlayerData();
         episodeSelectedIndex = findCurrentEpisodeIndex();
         renderEpisodeSheet();
@@ -1185,6 +1189,8 @@ public class BrowserActivity extends Activity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (url != null) pageHeaderStore.resetForPage(url);
                 pageReady = false;
+                pageStartAt = System.currentTimeMillis();
+                dlog("browser", "webview", "page", "page-start", "", url == null ? "" : url);
             }
 
             @Override
@@ -1203,7 +1209,23 @@ public class BrowserActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                long el = pageStartAt > 0 ? System.currentTimeMillis() - pageStartAt : 0;
+                dlog("browser", "webview", "page", "page-finished", "",
+                        (url == null ? "" : url) + " 耗时 " + el + "ms");
                 injectPageScripts(url);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (android.os.Build.VERSION.SDK_INT < 23) return;
+                try {
+                    if (request != null && request.isForMainFrame()) {
+                        String code = error == null ? "" : String.valueOf(error.getErrorCode());
+                        String desc = error == null ? "" : String.valueOf(error.getDescription());
+                        dlog("browser", "webview", "page", "page-load-error", code,
+                                desc + " " + (request.getUrl() == null ? "" : request.getUrl().toString()));
+                    }
+                } catch (Exception ignored) { }
             }
 
             @Override
@@ -2094,6 +2116,7 @@ public class BrowserActivity extends Activity {
         }
         previousPageUrl = TextUtils.isEmpty(outgoingPage) ? "" : outgoingPage;
         currentPageUrl = "";
+        dlog(pid, "player", "page", "open-url", "", url + " plugin=" + pid);
         if (webView != null) {
             webView.loadUrl(url);
         }
@@ -2275,8 +2298,11 @@ public class BrowserActivity extends Activity {
                     + buildFullscreenEngineJs() + "\n" + PageAgentScript.JS;
             pageReady = false;
             webView.evaluateJavascript(js, null);
+            dlog("browser", "webview", "page", "page-agent-injected", "",
+                    "epoch=" + pageEpoch + " " + (url == null ? "" : url));
         } catch (Exception e) {
             pageReady = false;
+            dlog("browser", "webview", "page", "page-agent-inject-error", "error", String.valueOf(e.getMessage()));
             Log.w(TAG, "注入 Page Agent 失败", e);
         }
     }
@@ -2653,6 +2679,8 @@ public class BrowserActivity extends Activity {
                     @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
                         if (!ok) {
                             Log.w(TAG, "插件能力 " + cap + " 失败(" + code + ")，回退内核默认：" + message);
+                            dlog(pid, "player", "invoke", "capability-fallback", code,
+                                    cap + " 失败，回退内核默认：" + (message == null ? "" : message));
                             callDefaultCapability(cap, argsJson);
                         }
                     }
@@ -2714,6 +2742,15 @@ public class BrowserActivity extends Activity {
         return method;
     }
 
+    /** 调试日志快捷方法：写入 DebugLogStore（pluginId 为空时记为 browser）。 */
+    private void dlog(String pluginId, String mode, String phase, String event, String code, String message) {
+        String pid = TextUtils.isEmpty(pluginId) ? "browser" : pluginId;
+        try {
+            DebugLogStore.getInstance().add(pid, mode, phase, event, code == null ? "" : code,
+                    message == null ? "" : message, "", "");
+        } catch (Exception ignored) { }
+    }
+
     private void handlePageEvent(String eventJson) {
         try {
             JSONObject e = new JSONObject(eventJson == null ? "{}" : eventJson);
@@ -2733,18 +2770,34 @@ public class BrowserActivity extends Activity {
                     out.put("state", e.optJSONObject("state") == null ? new JSONObject() : e.optJSONObject("state"));
                     qjsHost.deliverEvent(currentPluginId, out.toString());
                 }
-                if ("ended".equals(name) && autoNext) {
-                    String method = resolveAutoNextMethod();
-                    if (!method.isEmpty()) invokeCapability(method, "[]");
+                if ("ended".equals(name)) {
+                    if (!autoNext) {
+                        dlog(currentPluginId, "player", "play", "auto-next-skip", "disabled", "自动连播未开启");
+                    } else {
+                        String method = resolveAutoNextMethod();
+                        if (method.isEmpty()) {
+                            dlog(currentPluginId, "player", "play", "auto-next-skip", "no-method", "清单未配置可用的连播方法");
+                        } else {
+                            dlog(currentPluginId, "player", "play", "auto-next", "", "触发：" + method);
+                            invokeCapability(method, "[]");
+                        }
+                    }
                 }
             } else if ("routeChange".equals(ev)) {
                 String url = e.optString("url", "");
                 if (!url.isEmpty()) {
+                    dlog(currentPluginId, "player", "page", "route-change", "", url);
                     previousPageUrl = e.optString("prevUrl", currentPageUrl);
                     currentPageUrl = url;
                     pageHeaderStore.resetForPage(url);
-                    if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId);
+                    if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId, "route");
                 }
+            } else if ("pageError".equals(ev)) {
+                dlog(currentPluginId, "player", "page", "page-js-error", e.optString("kind", ""),
+                        e.optString("message", "") + " @" + e.optString("source", "") + ":" + e.optInt("line", 0));
+            } else if ("videoPresence".equals(ev)) {
+                dlog(currentPluginId, "player", "page", "video-presence",
+                        e.optBoolean("found") ? "found" : "gone", "");
             } else if ("popup".equals(ev)) {
                 JSONObject info = e.optJSONObject("popup");
                 if (info != null) handlePopupEvent(info);
@@ -2827,8 +2880,15 @@ public class BrowserActivity extends Activity {
     private JSONObject handlePageEpisodes(JSONObject args) throws Exception {
         final List<JSONObject> parsed = new ArrayList<>();
         String err = validateEpisodeList(args.opt("list"), parsed);
-        if (err != null) return pageError(err, "选集列表不合法");
-        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) return pageError("out-of-scope", "当前页面不在声明域内");
+        if (err != null) {
+            dlog(currentPluginId, "player", "page", "episodes-set-invalid", err, "选集列表不合法");
+            return pageError(err, "选集列表不合法");
+        }
+        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) {
+            dlog(currentPluginId, "player", "page", "episodes-set-invalid", "out-of-scope", "当前页面不在声明域内");
+            return pageError("out-of-scope", "当前页面不在声明域内");
+        }
+        dlog(currentPluginId, "player", "page", "episodes-set", "", "count=" + parsed.size());
         runOnUiAndWait(new Runnable() {
             @Override public void run() {
                 episodes.clear();
@@ -2846,13 +2906,21 @@ public class BrowserActivity extends Activity {
         final List<String> names = new ArrayList<>();
         final int[] cur = new int[]{-1};
         String err = validateQualityList(args.opt("list"), names, cur);
-        if (err != null) return pageError(err, "清晰度列表不合法");
+        if (err != null) {
+            dlog(currentPluginId, "player", "page", "qualities-set-invalid", err, "清晰度列表不合法");
+            return pageError(err, "清晰度列表不合法");
+        }
         Object rawIdx = args.opt("currentIndex");
         if (rawIdx instanceof Number) {
             int idx = ((Number) rawIdx).intValue();
             cur[0] = (idx >= 0 && idx < names.size()) ? idx : -1;
         }
-        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) return pageError("out-of-scope", "当前页面不在声明域内");
+        if (!isDeclaredDomain(currentPluginId, currentPageUrl)) {
+            dlog(currentPluginId, "player", "page", "qualities-set-invalid", "out-of-scope", "当前页面不在声明域内");
+            return pageError("out-of-scope", "当前页面不在声明域内");
+        }
+        dlog(currentPluginId, "player", "page", "qualities-set", "",
+                "count=" + names.size() + " current=" + cur[0]);
         runOnUiAndWait(new Runnable() {
             @Override public void run() {
                 qualities.clear();

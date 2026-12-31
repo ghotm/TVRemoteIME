@@ -12,7 +12,10 @@
 - 页面能力调用、超时、错误码；
 - 插件源码调用栈；
 - `pageHeaders` 缺失警告；
-- 页面就绪与插件钩子：`page-ready`、`onPageLoaded`、`onPageLoaded-result`、`pickVideo-result`（`ok` / `empty` / `null` / `invalid-json` / `stale` / 错误码）；
+- WebView 页面生命周期：`page-start`、`page-finished`（含加载耗时）、`page-load-error`（主文档加载失败）、`page-agent-injected`（注入 Page Agent 与 `pageEpoch`）、`page-agent-inject-error`、`open-url`、`route-change`、`rebuild`、`force-stop`、`render-process-gone`；
+- 页面就绪与插件钩子：`page-ready`、`onPageLoaded`、`onPageLoaded-result`、`pickVideo-request`（触发来源：`page-ready` / `route` / `hud` / `episode-sheet`）、`pickVideo-result`（`ok` / `empty` / `null` / `invalid-type` / `invalid-json` / `stale` / 错误码）；
+- 页面侧信号：`page-js-error`（页面 JS 异常 / 未处理 Promise 拒绝，5 秒内相同消息去重）、`video-presence`（页面从无 video 到有 video 或消失）；
+- 播放与数据上报：`episodes-set` / `episodes-set-invalid`、`qualities-set` / `qualities-set-invalid`、`auto-next` / `auto-next-skip`、`capability-fallback`（插件能力失败回退内核默认）、`<能力名>-result`、`ctx-error`（`ctx.dom` / `ctx.video` 等页面工具失败，`dom.query` 的 `not-found` 探测不记录）；
 - WebView 控制：
   - 「重建 WebView」：销毁当前 WebView 实例并重新加载原频道，适合渲染进程崩溃或页面卡死；
   - 「强制结束 WebView」：关闭当前页面；
