@@ -490,7 +490,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                                     JSONObject r = normalizeResolved(payloadJson);
                                     if (r == null) {
                                         holder.put("code", "error");
-                                        holder.put("msg", "resolve 返回无效");
+                                        holder.put("msg", "resolve 返回无效：" + shorten(payloadJson == null ? "" : payloadJson));
                                     } else {
                                         JSONObject out = new JSONObject();
                                         out.put("code", "ok");
