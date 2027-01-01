@@ -201,7 +201,9 @@ public class BrowserActivity extends Activity {
         }
     };
     private static final long OVERLAY_AUTO_HIDE_MS = 10000;
-    private static final String SPOOF_CHROME_VERSION = "131.0.0.0";
+    /** UA 里 Chrome 版本下限：内核版本低于此时伪装到该版本，避免被站点判定“浏览器版本太低”。 */
+    private static final String MIN_UA_CHROME_VERSION = "131.0.0.0";
+    private static final int MIN_UA_CHROME_MAJOR = 131;
     private static final String HUD_HINT_NORMAL = "←→ 快退/快进 · OK 播放/暂停 · ↑ 选集 · ↓ 清晰度/收起";
     private static final String HUD_HINT_QUALITY = "清晰度选择：←→ 切换 · OK/↓ 返回 · ↑ 选集";
     private final Runnable overlayAutoHideRunnable = new Runnable() {
@@ -1321,26 +1323,47 @@ public class BrowserActivity extends Activity {
         if ("pc".equals(uaMode)) {
             ws.setUserAgentString(buildPcUserAgent(WebSettings.getDefaultUserAgent(this)));
         } else {
-            // 移动版保留系统默认 UA 形态（B 站等站点据此下发移动页），仅提升 Chrome 版本号，
-            // 避免爱奇艺等站点按 UA 版本渲染“浏览器版本太低”拦截页
+            // 移动版保留内核默认 UA 形态（B 站等站点据此下发移动页），Chrome 版本跟随当前 WebView 内核
             ws.setUserAgentString(boostChromeVersion(WebSettings.getDefaultUserAgent(this)));
         }
     }
 
-    /** 将 UA 中的 Chrome 版本号替换为较新版本，其余保持不变（移动形态、机型信息均保留）。 */
+    /**
+     * 取当前 WebView 内核的真实 Chrome 版本（来自内核默认 UA，如系统 83 / 外部内核 134）。
+     * 内核版本过低（主版本低于下限）时伪装到下限版本，避免爱奇艺等站点按 UA 版本渲染“浏览器版本太低”拦截页。
+     */
+    private static String effectiveChromeVersion(String defaultUa) {
+        String actual = "";
+        try {
+            if (defaultUa != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("Chrome/([0-9]+(?:\\.[0-9]+)*)").matcher(defaultUa);
+                if (m.find()) actual = m.group(1);
+            }
+        } catch (Exception ignored) { }
+        int major = 0;
+        try {
+            int dot = actual.indexOf('.');
+            major = Integer.parseInt(dot > 0 ? actual.substring(0, dot) : actual);
+        } catch (Exception ignored) { }
+        if (actual.isEmpty() || major < MIN_UA_CHROME_MAJOR) return MIN_UA_CHROME_VERSION;
+        return actual;
+    }
+
+    /** 将 UA 中的 Chrome 版本号替换为当前内核版本（不低于下限），其余保持不变（移动形态、机型信息均保留）。 */
     private static String boostChromeVersion(String ua) {
         if (ua == null || ua.isEmpty()) return "";
         try {
-            return ua.replaceAll("Chrome/[0-9][0-9.]*", "Chrome/" + SPOOF_CHROME_VERSION);
+            return ua.replaceAll("Chrome/[0-9][0-9.]*", "Chrome/" + effectiveChromeVersion(ua));
         } catch (Exception e) {
             return ua;
         }
     }
 
     private static String buildPcUserAgent(String defaultUa) {
-        // 统一使用伪装的高版本 Chrome 号，避免 PC 版站点按 UA 版本拦截
+        // PC UA 的 Chrome 版本同样跟随当前内核（不低于下限），避免 PC 版站点按 UA 版本拦截
         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                + SPOOF_CHROME_VERSION + " Safari/537.36";
+                + effectiveChromeVersion(defaultUa) + " Safari/537.36";
     }
 
     private String currentUserAgent() {
