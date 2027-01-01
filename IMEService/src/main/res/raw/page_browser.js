@@ -1260,7 +1260,7 @@
       '      </div>' +
       '    </tv-card>' +
       '    <tv-card title="内核管理" icon="Monitor">' +
-      '      <p class="tv-hint-text">下载或上传新版 WebView 内核 APK，选中后重启应用即可在应用内使用新内核（仅影响本应用，不改系统）。未选择时使用系统 WebView。</p>' +
+      '      <p class="tv-hint-text">下载或上传新版 WebView 内核 APK，选中后重启应用即可在应用内使用新内核（仅影响本应用，不改系统）。未选择时使用系统 WebView。下载直连失败会自动切换内置加速源。</p>' +
       '      <div class="tv-browser-debug-list tv-mt" v-if="kernelState">' +
       '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ \'当前运行内核：\' + (kernelState.systemPackage || (kernelState.upgradeProcessing ? \'系统内核（外部内核准备中，替换完成后可显示）\' : \'-\')) + \' \' + (kernelState.systemVersion || \'\') }}' +
       '          <template v-if="kernelState.upgradeCompleted">（已加载外部内核 {{ kernelState.upgradePackage }} {{ kernelState.upgradeVersion }}）</template>' +

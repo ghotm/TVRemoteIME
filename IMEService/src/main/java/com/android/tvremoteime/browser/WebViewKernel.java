@@ -48,8 +48,19 @@ public final class WebViewKernel {
     private static final String KEY_APPROVED_VER = "approved_ver";
     private static final String INDEX_URL =
             "https://raw.githubusercontent.com/JonaNorman/WebViewPackage/main/webview_packages.json";
+    private static final String INDEX_URL_CDN =
+            "https://cdn.jsdelivr.net/gh/JonaNorman/WebViewPackage@main/webview_packages.json";
     private static final String CACHE_INDEX = "kernel_index.json";
     private static final long MAX_APK_BYTES = 250L * 1024 * 1024;
+    /** 内置加速下载源（前缀直拼原始 URL）；直连失败时依次回退。 */
+    private static final String[] MIRROR_PREFIXES = {
+            "https://ghfast.top/",
+            "https://gh-proxy.com/",
+            "https://ghproxy.net/",
+            "https://gh-proxy.org/"
+    };
+    private static final String KEY_DOWNLOAD_SOURCE = "download_source";
+    private static final String KEY_INDEX_SOURCE = "index_source";
 
     private static final Object LOCK = new Object();
     private static volatile boolean applying;
@@ -211,11 +222,49 @@ public final class WebViewKernel {
         return o;
     }
 
-    /** 从 URL 下载内核 APK 并安装（后台线程调用）。 */
+    /** 从 URL 下载内核 APK 并安装（后台线程调用）。直连失败时按内置加速源依次重试。 */
     public static JSONObject downloadAndInstall(Context context, String url, String name) throws IOException {
         String u = url == null ? "" : url.trim();
         if (!(u.startsWith("https://") || u.startsWith("http://"))) throw new IOException("仅支持 http/https 内核地址");
         Context app = context.getApplicationContext();
+        java.util.List<String> candidates = buildCandidates(app, u, KEY_DOWNLOAD_SOURCE);
+        StringBuilder errors = new StringBuilder();
+        for (String cand : candidates) {
+            try {
+                JSONObject installed = downloadOnce(app, cand, name);
+                prefs(app).edit().putString(KEY_DOWNLOAD_SOURCE, cand).apply();
+                try {
+                    installed.put("sourceUrl", cand);
+                    installed.put("viaMirror", !cand.equals(u));
+                } catch (Exception ignored) { }
+                return installed;
+            } catch (IOException e) {
+                if (errors.length() > 0) errors.append("；");
+                errors.append(hostOf(cand)).append(": ").append(e.getMessage());
+            } catch (Throwable t) {
+                if (errors.length() > 0) errors.append("；");
+                errors.append(hostOf(cand)).append(": ").append(shortError(t));
+            }
+        }
+        throw new IOException("所有下载源均失败（" + errors + "）");
+    }
+
+    /** 候选下载地址：上次成功的源 → 原始直连地址 → 各内置加速源。 */
+    private static java.util.List<String> buildCandidates(Context app, String url, String prefKey) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        String saved = prefs(app).getString(prefKey, "");
+        if (saved != null && !saved.isEmpty() && saved.contains(url)) set.add(saved);
+        set.add(url);
+        if (url.equals(INDEX_URL)) set.add(INDEX_URL_CDN);
+        for (String p : MIRROR_PREFIXES) set.add(p + url);
+        return new ArrayList<>(set);
+    }
+
+    private static String hostOf(String url) {
+        try { return new URL(url).getHost(); } catch (Exception e) { return "source"; }
+    }
+
+    private static JSONObject downloadOnce(Context app, String u, String name) throws IOException {
         File dir = kernelsDir(app);
         File tmp = new File(dir, "download_" + System.currentTimeMillis() + ".tmp");
         InputStream in = null;
@@ -223,22 +272,35 @@ public final class WebViewKernel {
         try {
             URL urlObj = new URL(u);
             HttpURLConnection conn = (HttpURLConnection) urlObj.openConnection();
-            conn.setConnectTimeout(15000);
+            conn.setConnectTimeout(8000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TVRemoteIME");
             int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) throw new IOException("下载失败：HTTP " + code);
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
             in = conn.getInputStream();
             out = new FileOutputStream(tmp);
             byte[] buf = new byte[64 * 1024];
             long total = 0;
             int n;
+            java.io.ByteArrayOutputStream head = new java.io.ByteArrayOutputStream();
             while ((n = in.read(buf)) > 0) {
+                if (head.size() < 4) {
+                    int take = Math.min(n, 4 - head.size());
+                    head.write(buf, 0, take);
+                    if (head.size() == 4) {
+                        byte[] h = head.toByteArray();
+                        // APK 是 zip 包，必须 PK 开头，否则是镜像返回的错误页/HTML
+                        if (h[0] != 'P' || h[1] != 'K') {
+                            throw new IOException("返回内容不是 APK（可能是镜像错误页）");
+                        }
+                    }
+                }
                 total += n;
                 if (total > MAX_APK_BYTES) throw new IOException("内核 APK 过大（>" + (MAX_APK_BYTES / 1024 / 1024) + "MB）");
                 out.write(buf, 0, n);
             }
+            if (total < 1024) throw new IOException("下载内容过小（" + total + " 字节）");
             out.flush();
             out.close();
             out = null;
@@ -302,7 +364,7 @@ public final class WebViewKernel {
 
     // ------------------------------------------------------------ 索引列表
 
-    /** 读取内置/远程内核索引并筛出当前设备可用条目。 */
+    /** 读取内置/远程内核索引并筛出当前设备可用条目。直连失败时按内置加速源依次重试。 */
     public static JSONArray listCatalog(Context context) throws IOException {
         Context app = context.getApplicationContext();
         File cache = new File(app.getCacheDir(), CACHE_INDEX);
@@ -310,18 +372,29 @@ public final class WebViewKernel {
         try {
             if (cache.exists()) text = readText(cache);
         } catch (Exception ignored) { }
-        if (text == null || text.isEmpty()) {
-            try {
-                HttpFetcher.Fetched f = HttpFetcher.fetchBytes(INDEX_URL, null, 10000, 15000, 4L * 1024 * 1024);
-                text = new String(f.data, "UTF-8");
+        if (text == null || text.isEmpty() || text.trim().startsWith("<")) {
+            StringBuilder errors = new StringBuilder();
+            for (String cand : buildCandidates(app, INDEX_URL, KEY_INDEX_SOURCE)) {
                 try {
-                    FileOutputStream fos = new FileOutputStream(cache);
-                    fos.write(f.data);
-                    fos.close();
-                } catch (Exception ignored) { }
-            } catch (Exception e) {
-                throw new IOException("无法获取内核索引：" + shortError(e));
+                    HttpFetcher.Fetched f = HttpFetcher.fetchBytes(cand, null, 8000, 15000, 4L * 1024 * 1024);
+                    String t = new String(f.data, "UTF-8");
+                    if (t == null || t.trim().isEmpty() || t.trim().startsWith("<")) {
+                        throw new IOException("返回内容不是内核索引");
+                    }
+                    text = t;
+                    prefs(app).edit().putString(KEY_INDEX_SOURCE, cand).apply();
+                    try {
+                        FileOutputStream fos = new FileOutputStream(cache);
+                        fos.write(f.data);
+                        fos.close();
+                    } catch (Exception ignored) { }
+                    break;
+                } catch (Exception e) {
+                    if (errors.length() > 0) errors.append("；");
+                    errors.append(hostOf(cand)).append(": ").append(shortError(e));
+                }
             }
+            if (text == null) throw new IOException("无法获取内核索引（" + errors + "）");
         }
         JSONObject root;
         try {
