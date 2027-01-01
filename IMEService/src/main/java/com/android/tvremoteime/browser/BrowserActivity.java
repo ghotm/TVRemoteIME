@@ -221,6 +221,10 @@ public class BrowserActivity extends Activity {
     private final PageHeaderStore pageHeaderStore = new PageHeaderStore();
     private volatile ChannelItem currentChannel;
     private volatile boolean pageReady = false;
+    // 加载看门狗：loadUrl 后迟迟未触发 onPageStarted（渲染进程已失效）时自动重建一次
+    private int loadWatchdogSeq = 0;
+    private int pendingLoadSeq = -1;
+    private boolean rebuildingForLoad = false;
     private volatile boolean popupBusy = false;
     private volatile String lastPopupKey = "";
     private volatile long lastPopupAt = 0;
@@ -610,28 +614,9 @@ public class BrowserActivity extends Activity {
         if (a == null || a.isFinishing() || a.isDestroyed()) return false;
         a.runOnUiThread(new Runnable() {
             @Override public void run() {
-                try {
-                    a.pageReady = false;
-                    if (a.qjsHost != null && a.pageBridge != null) a.qjsHost.clearPageBridge(a.pageBridge);
-                    a.pageHeaderStore.clear();
-                    a.clearReportedData();
-                    a.destroyWebViewNow();
-                    a.customViewContainer.removeAllViews();
-                    a.customViewContainer.setVisibility(View.GONE);
-                    a.isFullscreenCustom = false;
-                    a.customViewCallback = null;
-                    a.createWebView();
-                    a.applyThirdPartyCookies(a.loginMode);
-                    if (a.webView != null && !TextUtils.isEmpty(a.currentUrl)) {
-                        a.webView.loadUrl(a.currentUrl);
-                    }
-                    try {
-                        DebugLogStore.getInstance().add("browser", "webview", "webview", "rebuild", "manual",
-                                "调试页手动重建 WebView：" + (a.currentUrl == null ? "" : a.currentUrl), "", "");
-                    } catch (Exception ignored) { }
-                } catch (Exception e) {
-                    Log.w(TAG, "手动重建 WebView 失败", e);
-                }
+                a.rebuildingForLoad = false;
+                a.rebuildWebViewAndLoad(a.currentUrl, "manual",
+                        "调试页手动重建 WebView：" + (a.currentUrl == null ? "" : a.currentUrl));
             }
         });
         return true;
@@ -650,7 +635,7 @@ public class BrowserActivity extends Activity {
                     if (a.webView != null) {
                         a.applyUserAgent(a.webView.getSettings());
                         String target = !TextUtils.isEmpty(a.currentPageUrl) ? a.currentPageUrl : a.currentUrl;
-                        if (!TextUtils.isEmpty(target)) a.webView.loadUrl(target);
+                        if (!TextUtils.isEmpty(target)) a.loadUrlWithWatchdog(target);
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "切换 UA 后重载页面失败", e);
@@ -670,6 +655,62 @@ public class BrowserActivity extends Activity {
                 webView = null;
             }
         } catch (Exception ignored) { }
+    }
+
+    /**
+     * 加载 URL 并启动看门狗：若 6 秒内未触发 onPageStarted，说明 WebView 渲染进程已失效
+     * （常见于从一个正在播放视频的页面切频道后内核无响应），自动重建 WebView 一次并重新加载。
+     * 只重建一次，重建后仍无响应则记录日志，交给用户手动重建，避免反复重建死循环。
+     */
+    private void loadUrlWithWatchdog(final String url) {
+        if (webView == null) return;
+        final int seq = ++loadWatchdogSeq;
+        pendingLoadSeq = seq;
+        try {
+            webView.loadUrl(url);
+        } catch (Exception e) {
+            Log.w(TAG, "loadUrl 失败", e);
+        }
+        if (root == null) return;
+        root.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (seq != loadWatchdogSeq) return;      // 已有更新的加载
+                if (pendingLoadSeq != seq) return;       // onPageStarted 已触发，加载正常
+                pendingLoadSeq = -1;
+                dlog(currentPluginId, "player", "page", "load-watchdog", "no-page-start",
+                        "加载 6 秒未响应，自动重建 WebView：" + url);
+                rebuildWebViewAndLoad(url, "auto-watchdog", "加载无响应，已自动重建 WebView：" + url);
+            }
+        }, 6000);
+    }
+
+    /** 销毁并重建 WebView 后加载指定 URL（自动恢复用；重建后不再挂看门狗，失败需手动处理）。 */
+    private void rebuildWebViewAndLoad(final String targetUrl, final String reasonCode, final String reasonMsg) {
+        if (isFinishing() || isDestroyed()) return;
+        if (rebuildingForLoad) return;
+        rebuildingForLoad = true;
+        loadWatchdogSeq++;      // 取消所有待触发的看门狗
+        pendingLoadSeq = -1;
+        try {
+            pageReady = false;
+            if (qjsHost != null && pageBridge != null) qjsHost.clearPageBridge(pageBridge);
+            pageHeaderStore.clear();
+            clearReportedData();
+            destroyWebViewNow();
+            customViewContainer.removeAllViews();
+            customViewContainer.setVisibility(View.GONE);
+            isFullscreenCustom = false;
+            customViewCallback = null;
+            createWebView();
+            applyThirdPartyCookies(loginMode);
+            if (webView != null && !TextUtils.isEmpty(targetUrl)) {
+                try { webView.loadUrl(targetUrl); } catch (Exception ignored) { }
+            }
+            dlog(currentPluginId, "player", "page", "rebuild",
+                    reasonCode == null ? "auto" : reasonCode, reasonMsg == null ? "" : reasonMsg);
+        } catch (Exception e) {
+            Log.w(TAG, "自动重建 WebView 失败", e);
+        }
     }
 
     @Override
@@ -1430,6 +1471,9 @@ public class BrowserActivity extends Activity {
                 if (url != null) pageHeaderStore.resetForPage(url);
                 pageReady = false;
                 pageStartAt = System.currentTimeMillis();
+                // 页面已开始加载：取消加载看门狗
+                pendingLoadSeq = -1;
+                rebuildingForLoad = false;
                 dlog("browser", "webview", "page", "page-start", "", url == null ? "" : url);
             }
 
@@ -2357,9 +2401,7 @@ public class BrowserActivity extends Activity {
         previousPageUrl = TextUtils.isEmpty(outgoingPage) ? "" : outgoingPage;
         currentPageUrl = "";
         dlog(pid, "player", "page", "open-url", "", url + " plugin=" + pid);
-        if (webView != null) {
-            webView.loadUrl(url);
-        }
+        loadUrlWithWatchdog(url);
     }
 
     private void navigateBack() {
@@ -2378,9 +2420,7 @@ public class BrowserActivity extends Activity {
             currentChannel = ch;
             currentName = ch != null ? ch.name : "";
             currentPageUrl = "";
-            if (webView != null) {
-                webView.loadUrl(back.url);
-            }
+            loadUrlWithWatchdog(back.url);
             return;
         }
         finish();
