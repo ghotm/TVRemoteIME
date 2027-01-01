@@ -300,6 +300,7 @@
           name: vod.name || '',
           url: vod.url,
           pluginId: pid,
+          itemId: vod.id || vod.url || '',
           autoNext: autoNext.value ? 'true' : 'false'
         }).then(function (d) {
           openBusy.value = false;

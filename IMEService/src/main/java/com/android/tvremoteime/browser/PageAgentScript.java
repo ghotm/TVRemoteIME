@@ -195,6 +195,8 @@ window.__tvPageAgent={
   setVideo:function(v){try{videoOverride=(v===undefined?null:v);}catch(e){videoOverride=null;}},
   getVideoState:function(){try{return JSON.stringify(videoState(findVideo()));}catch(e){return '';}},
   currentVideo:function(){try{return findVideo()||null;}catch(e){return null;}},
+  openEpisode:function(ep){try{return !!(window.__tvNativePage&&window.__tvNativePage.openEpisode&&window.__tvNativePage.openEpisode(ep||{}));}catch(e){return false;}},
+  openQuality:function(q){try{return !!(window.__tvNativePage&&window.__tvNativePage.openQuality&&window.__tvNativePage.openQuality(q||{}));}catch(e){return false;}},
   onBackground:function(){try{return onBackground();}catch(e){return false;}},
   onForeground:function(){try{return onForeground();}catch(e){return false;}},
   call:function(callId,op,argsJson){

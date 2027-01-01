@@ -276,6 +276,8 @@ public final class CatalogManager {
             clean.put("loginUrl", login);
             clean.put("autoNextSelector", sel);
             clean.put("site", it.optString("site", ""));
+            String itemId = it.optString("id", "").trim();
+            if (!itemId.isEmpty() && itemId.length() <= 256) clean.put("id", itemId);
             out.put(clean);
         }
         return out;

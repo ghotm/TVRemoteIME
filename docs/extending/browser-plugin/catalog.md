@@ -64,6 +64,12 @@ export async function movies(ctx, params) {
 }
 ```
 
+条目可带 `id` 作为插件内部的不透明引用，`resolve` 用它查询详情：
+
+```json
+{ "id": "zyz:360:113223", "name": "某部动画", "url": "https://example.com/detail/113223" }
+```
+
 动态目录特点：
 
 - 同一 method 可以被多个分组复用；

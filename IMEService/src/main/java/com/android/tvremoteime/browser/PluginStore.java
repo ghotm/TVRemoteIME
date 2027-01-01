@@ -57,7 +57,7 @@ public class PluginStore {
 
     private static final Set<String> CAPABILITIES = new HashSet<>(java.util.Arrays.asList(
             "ok", "play", "pause", "togglePlay", "seek", "next", "prev", "fullscreen",
-            "pickVideo", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded", "onPopup"));
+            "pickVideo", "resolve", "episodes", "playEpisode", "qualities", "setQuality", "onPageLoaded", "onPopup"));
     private static final Set<String> CATALOG_EFFECTS = new HashSet<>(java.util.Arrays.asList(
             "navigate", "click", "videoControl", "episodes", "qualities"));
 
@@ -1345,6 +1345,8 @@ public class PluginStore {
                                 vod.put("loginUrl", ch.optString("loginUrl", ""));
                                 vod.put("autoNextSelector", ch.optString("autoNextSelector", ""));
                                 vod.put("site", ch.optString("site", ""));
+                                String chId = ch.optString("id", "").trim();
+                                if (!chId.isEmpty() && chId.length() <= 256) vod.put("id", chId);
                                 vods.put(vod);
                             }
                         }

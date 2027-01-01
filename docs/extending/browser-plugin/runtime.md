@@ -62,6 +62,29 @@ const els = await ctx.dom.queryAll('.episode-item');
 
 选择器必须为字符串，长度 ≤256，不允许引号、反斜杠、换行等字符。句柄可跨调用传递；页面刷新后悬空句柄会尝试按原 selector 重解析。
 
+## resolve(ctx, item, options)
+
+插件可声明 `resolve` 能力，把目录条目解析为统一的媒体描述，由宿主选择网页或直链播放后端：
+
+```js
+export async function resolve(ctx, item, options) {
+  // item: { id, name, url }；options: { episodeId?, qualityId? }
+  return {
+    title: '某部动画',
+    target: { type: 'stream', url: 'https://cdn.example.com/1.m3u8', protocol: 'hls', live: false },
+    episodes: [{ id: '1', name: '第1集', url: 'https://...' }],
+    qualities: [{ id: '1080p', name: '1080P', url: 'https://...' }],
+    currentEpisode: 0,
+    currentQuality: 0
+  };
+}
+```
+
+- `target.type`：`page`（网页播放）或 `stream`（直链播放）；
+- `target.url`：播放地址，只允许 `http/https`；
+- `episodes` / `qualities`：可选，供选集与清晰度切换使用；
+- 未实现 `resolve` 的旧插件继续按目录条目的 `url` 作为网页地址打开。
+
 ## ctx.player
 
 仅在页面暴露 `window.player`（例如 B 站移动版 H5 播放器）时可用，用来读取和切换播放器清晰度：

@@ -63,6 +63,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/debug":
                 case "/browser/debug/source":
                 case "/browser/settings":
+                case "/browser/resolve":
                     return true;
             }
             return false;
@@ -77,6 +78,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/catalog/refresh":
                 case "/browser/debug/clear":
                 case "/browser/settings":
+                case "/browser/resolve":
                 case "/browser/webview/forceStop":
                 case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
@@ -139,7 +141,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/installLocal":
                     return jsonResponse(handleInstallLocal(params, files));
                 case "/browser/open":
-                    return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext"), params.get("pluginId")));
+                    return jsonResponse(handleOpen(params.get("name"), params.get("url"), params.get("autoNext"), params.get("pluginId"), params.get("itemId"), params.get("episodeId"), params.get("qualityId")));
                 case "/browser/cookieClear":
                     return jsonResponse(handleClearCookie(params.get("url")));
                 case "/browser/catalog/refresh":
@@ -149,6 +151,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(messageJson("ok", "日志已清理").toString());
                 case "/browser/settings":
                     return jsonResponse(handlePostSettings(params));
+                case "/browser/resolve":
+                    return jsonResponse(handleResolve(params));
                 case "/browser/webview/forceStop":
                     return jsonResponse(BrowserActivity.forceFinishActive()
                             ? messageJson("ok", "已强制结束 WebView").toString()
@@ -355,17 +359,66 @@ public class BrowserRequestProcesser implements RequestProcesser {
         return out.toString();
     }
 
-    private String handleOpen(String name, String url, String autoNext, String pluginId) throws JSONException {
+    private String handleOpen(String name, String url, String autoNext, String pluginId,
+                              String itemId, String episodeId, String qualityId) throws JSONException {
         String u = url == null ? "" : url.trim();
         String uerr = validateUrl(u);
         if (uerr != null) {
             return errorJson(uerr).toString();
         }
         String n = name == null ? "" : name.trim();
-        if (n.length() > NAME_MAX_LEN) {
-            n = n.substring(0, NAME_MAX_LEN);
-        }
+        if (n.length() > NAME_MAX_LEN) n = n.substring(0, NAME_MAX_LEN);
         boolean next = autoNext == null || !"false".equalsIgnoreCase(autoNext.trim());
+        String pid = pluginId == null ? "" : pluginId.trim();
+        // 插件声明 resolve 且传入条目引用时，先解析成媒体描述（page / stream），失败则回退网页地址
+        JSONObject resolved = null;
+        if (!pid.isEmpty() && isResolvePlugin(pid) && itemId != null && !itemId.trim().isEmpty()) {
+            resolved = resolveSync(pid, "open", name, url, itemId.trim(), episodeId, qualityId);
+        }
+        if (resolved != null) {
+            JSONObject target = resolved.optJSONObject("target");
+            if (target != null && "stream".equals(target.optString("type", ""))) {
+                String su = target.optString("url", "").trim();
+                String serr = validateStreamUrl(su);
+                if (serr != null) return errorJson(serr).toString();
+                String surl = resolved.optString("url", u);
+                String stitle = resolved.optString("title", n);
+                String[] epUrls = null;
+                String[] epNames = null;
+                JSONArray eps = resolved.optJSONArray("episodes");
+                if (eps != null && eps.length() > 1) {
+                    java.util.List<String> ul = new java.util.ArrayList<>();
+                    java.util.List<String> nl = new java.util.ArrayList<>();
+                    for (int i = 0; i < eps.length() && i < 200; i++) {
+                        JSONObject ep = eps.optJSONObject(i);
+                        if (ep == null) continue;
+                        String eu = ep.optString("url", "");
+                        String en = ep.optString("name", "");
+                        if (validateUrl(eu) != null) continue;
+                        ul.add(eu);
+                        nl.add(en);
+                        if (eu.equals(su) && surl.isEmpty()) surl = u;
+                    }
+                    if (!ul.isEmpty()) {
+                        epUrls = ul.toArray(new String[0]);
+                        epNames = nl.toArray(new String[0]);
+                    }
+                }
+                int epIndex = Math.max(0, resolved.optInt("currentEpisode", 0));
+                try {
+                    com.android.tvremoteime.VideoPlayHelper.playUrl(context, su, epIndex, false, true,
+                            stitle.isEmpty() ? n : stitle, epUrls, epNames);
+                    JSONObject out = messageJson("ok", "已打开直链播放");
+                    out.put("mode", "stream");
+                    return out.toString();
+                } catch (Exception e) {
+                    Log.w(TAG, "直链播放失败，回退网页：", e);
+                }
+            } else if (target != null && "page".equals(target.optString("type", ""))) {
+                String pu = target.optString("url", "").trim();
+                if (validateUrl(pu) == null) u = pu;
+            }
+        }
         try {
             Intent intent = new Intent();
             intent.setClassName(context, "com.android.tvremoteime.browser.BrowserActivity");
@@ -373,8 +426,12 @@ public class BrowserRequestProcesser implements RequestProcesser {
             intent.putExtra("name", n);
             intent.putExtra("url", u);
             intent.putExtra("autoNext", next);
-            if (pluginId != null && !pluginId.trim().isEmpty()) {
-                intent.putExtra("pluginId", pluginId.trim());
+            if (!pid.isEmpty()) {
+                intent.putExtra("pluginId", pid);
+                if (resolved != null) intent.putExtra("resolved", resolved.toString());
+                if (itemId != null && !itemId.trim().isEmpty()) intent.putExtra("itemId", itemId.trim());
+                if (episodeId != null) intent.putExtra("episodeId", episodeId);
+                if (qualityId != null) intent.putExtra("qualityId", qualityId);
             }
             context.startActivity(intent);
             return messageJson("ok", "已打开").toString();
@@ -382,6 +439,197 @@ public class BrowserRequestProcesser implements RequestProcesser {
             Log.e(TAG, "拉起网页视频页面失败", e);
             return errorJson("无法打开网页视频页面：" + shorten(e.getMessage())).toString();
         }
+    }
+
+    /** 校验插件 resolve 返回的直链：只允许 http/https。 */
+    private static String validateStreamUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return "直链为空";
+        if (url.length() > URL_MAX_LEN) return "直链过长";
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return "直链仅支持 http/https";
+        try { new URL(url); } catch (Exception e) { return "直链格式不正确"; }
+        return null;
+    }
+
+    private boolean isResolvePlugin(String pluginId) {
+        try {
+            JSONObject m = pluginStore.getManifest(pluginId);
+            JSONArray caps = m == null ? null : m.optJSONArray("capabilities");
+            if (caps == null) return false;
+            for (int i = 0; i < caps.length(); i++) {
+                if ("resolve".equals(caps.optString(i))) return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /** /browser/resolve：解析条目为媒体描述（供前端预览或直接播放），不启动播放。 */
+    private String handleResolve(final Map<String, String> params) throws JSONException {
+        final String pid = params.get("pluginId") == null ? "" : params.get("pluginId").trim();
+        final String itemId = params.get("itemId") == null ? "" : params.get("itemId").trim();
+        final String name = params.get("name") == null ? "" : params.get("name").trim();
+        final String url = params.get("url") == null ? "" : params.get("url").trim();
+        if (pid.isEmpty() || itemId.isEmpty()) return errorJson("缺少插件或条目标识").toString();
+        if (!isResolvePlugin(pid)) return errorJson("该插件未声明 resolve 能力").toString();
+        final QuickJsRuntimeHost qh = QuickJsRuntimeHost.getInstance(context);
+        final String args = resolveArgs(name, url, itemId, params.get("episodeId"), params.get("qualityId"));
+        if (args == null) return errorJson("resolve 参数不合法").toString();
+        final JSONObject holder = new JSONObject();
+        JSONObject env = new JSONObject();
+        env.put("pageUrl", url);
+        env.put("host", hostOfUrl(url));
+        qh.callExport(pid, "resolve", "[" + args + "]", "catalog", "resolve", "", "{}", 15000,
+                new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        synchronized (holder) {
+                            try {
+                                if (!ok) {
+                                    holder.put("code", "error");
+                                    holder.put("msg", message == null ? "resolve 失败" : message);
+                                } else {
+                                    JSONObject r = normalizeResolved(payloadJson);
+                                    if (r == null) {
+                                        holder.put("code", "error");
+                                        holder.put("msg", "resolve 返回无效");
+                                    } else {
+                                        JSONObject out = new JSONObject();
+                                        out.put("code", "ok");
+                                        out.put("resolved", r);
+                                        holder.put("result", out);
+                                    }
+                                }
+                            } catch (Exception e) {
+                                try {
+                                    holder.put("code", "error");
+                                    holder.put("msg", "resolve 解析失败");
+                                } catch (JSONException ignored) { }
+                            }
+                            holder.notifyAll();
+                        }
+                    }
+                });
+        synchronized (holder) {
+            long deadline = System.currentTimeMillis() + 16000;
+            while (!holder.has("result") && !holder.has("code")) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) break;
+                try { holder.wait(remain); } catch (InterruptedException e) { break; }
+            }
+            if (holder.has("result")) return holder.optJSONObject("result").toString();
+            if (holder.has("code")) return errorJson(holder.optString("msg", "resolve 失败")).toString();
+        }
+        return errorJson("resolve 超时").toString();
+    }
+
+    /** 同步调用 resolve，供 handleOpen 使用（独立于请求线程）。 */
+    private JSONObject resolveSync(final String pid, final String action, final String name, final String url,
+                                   final String itemId, final String episodeId, final String qualityId) {
+        final QuickJsRuntimeHost qh = QuickJsRuntimeHost.getInstance(context);
+        final String args = resolveArgs(name, url, itemId, episodeId, qualityId);
+        if (args == null) return null;
+        final JSONObject holder = new JSONObject();
+        qh.callExport(pid, "resolve", "[" + args + "]", "catalog", "resolve", "", "{}", 12000,
+                new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        synchronized (holder) {
+                            try {
+                                if (ok) {
+                                    JSONObject r = normalizeResolved(payloadJson);
+                                    if (r != null) holder.put("result", r);
+                                }
+                            } catch (Exception ignored) { }
+                            holder.notifyAll();
+                        }
+                    }
+                });
+        synchronized (holder) {
+            long deadline = System.currentTimeMillis() + 13000;
+            while (!holder.has("result")) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) break;
+                try { holder.wait(remain); } catch (InterruptedException e) { break; }
+            }
+            return holder.optJSONObject("result");
+        }
+    }
+
+    private static String resolveArgs(String name, String url, String itemId, String episodeId, String qualityId) {
+        try {
+            JSONObject item = new JSONObject();
+            item.put("id", itemId == null ? "" : itemId.trim());
+            item.put("name", name == null ? "" : name.trim());
+            item.put("url", url == null ? "" : url.trim());
+            JSONObject opts = new JSONObject();
+            if (episodeId != null && !episodeId.isEmpty()) opts.put("episodeId", episodeId);
+            if (qualityId != null && !qualityId.isEmpty()) opts.put("qualityId", qualityId);
+            return item.toString() + "," + opts.toString();
+        } catch (JSONException e) { return null; }
+    }
+
+    private static String hostOfUrl(String url) {
+        try { return new URL(url).getHost(); } catch (Exception e) { return ""; }
+    }
+
+    /** 校验并规范化插件 resolve 返回的媒体描述（target.type 仅允许 page/stream）。 */
+    private static JSONObject normalizeResolved(String payloadJson) {
+        if (payloadJson == null || payloadJson.trim().isEmpty() || payloadJson.trim().length() > 64 * 1024) return null;
+        try {
+            Object v = new org.json.JSONTokener(payloadJson).nextValue();
+            if (!(v instanceof JSONObject)) return null;
+            JSONObject r = (JSONObject) v;
+            JSONObject target = r.optJSONObject("target");
+            if (target == null) return null;
+            String type = target.optString("type", "");
+            if (!"page".equals(type) && !"stream".equals(type)) return null;
+            JSONObject out = new JSONObject();
+            out.put("title", r.optString("title", ""));
+            JSONObject t = new JSONObject();
+            String tu = target.optString("url", "").trim();
+            if (tu.length() > URL_MAX_LEN || validateUrl(tu) != null) return null;
+            t.put("type", type);
+            t.put("url", tu);
+            String proto = target.optString("protocol", "");
+            if (proto.length() <= 16) t.put("protocol", proto);
+            t.put("live", target.optBoolean("live", false));
+            out.put("target", t);
+            JSONArray episodes = r.optJSONArray("episodes");
+            if (episodes != null) {
+                JSONArray cleanEps = new JSONArray();
+                for (int i = 0; i < episodes.length() && i < 200; i++) {
+                    JSONObject ep = episodes.optJSONObject(i);
+                    if (ep == null) continue;
+                    String eu = ep.optString("url", "").trim();
+                    String en = ep.optString("name", "").trim();
+                    if (en.isEmpty() || en.length() > 64 || validateUrl(eu) != null) continue;
+                    JSONObject ce = new JSONObject();
+                    ce.put("name", en);
+                    ce.put("url", eu);
+                    if (ep.has("id")) ce.put("id", ep.optString("id", ""));
+                    cleanEps.put(ce);
+                }
+                out.put("episodes", cleanEps);
+            }
+            JSONArray qualityArr = r.optJSONArray("qualities");
+            if (qualityArr != null) {
+                JSONArray cleanQ = new JSONArray();
+                for (int i = 0; i < qualityArr.length() && i < 50; i++) {
+                    JSONObject q = qualityArr.optJSONObject(i);
+                    if (q == null) continue;
+                    String qn = q.optString("name", "").trim();
+                    String qu = q.optString("url", "").trim();
+                    if (qn.isEmpty() || qn.length() > 64 || validateUrl(qu) != null) continue;
+                    JSONObject cq = new JSONObject();
+                    cq.put("name", qn);
+                    cq.put("url", qu);
+                    if (q.has("id")) cq.put("id", q.optString("id", ""));
+                    cleanQ.put(cq);
+                }
+                out.put("qualities", cleanQ);
+            }
+            out.put("currentEpisode", Math.max(0, r.optInt("currentEpisode", 0)));
+            out.put("currentQuality", Math.max(0, r.optInt("currentQuality", 0)));
+            return out;
+        } catch (Exception e) { return null; }
     }
 
     private static long parseLong(String s, long def) {

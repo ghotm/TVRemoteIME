@@ -39,6 +39,7 @@
 | `prev` | `ctx` | 上一集/上一个 |
 | `fullscreen` | `ctx` | 全屏 |
 | `pickVideo` | `ctx` | 返回主 video 的选择器、DOM 句柄，或包含 video 的容器选择器 |
+| `resolve` | `ctx, item, options` | 把目录条目解析为媒体描述（网页或直链），见 `catalog.md` |
 | `episodes` | `ctx` | 拉取选集列表 |
 | `playEpisode` | `ctx, ep` | 切换选集 |
 | `qualities` | `ctx` | 拉取清晰度列表 |

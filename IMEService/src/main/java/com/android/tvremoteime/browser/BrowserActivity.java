@@ -156,6 +156,10 @@ public class BrowserActivity extends Activity {
     private LinearLayout hudQualityRow;
     private TextView hudHint;
     private boolean hudQualityFocused = false;
+    private String resolvedItemId = "";
+    private String resolvedEpisodeId = "";
+    private String resolvedQualityId = "";
+    private String resolvedTitle = "";
     private LinearLayout episodeSheet;
     private TextView episodeSheetTitle;
     private TextView episodeSheetMeta;
@@ -359,6 +363,27 @@ public class BrowserActivity extends Activity {
         @JavascriptInterface
         public void event(String eventJson) {
             handlePageEvent(eventJson);
+        }
+        @JavascriptInterface
+        public boolean openEpisode(String epJson) {
+            try {
+                JSONObject ep = new JSONObject(epJson == null ? "{}" : epJson);
+                closePlayerOverlays();
+                invokeCapability("playEpisode", "[" + ep.toString() + "]");
+                return true;
+            } catch (Exception e) { return false; }
+        }
+        @JavascriptInterface
+        public boolean openQuality(String qJson) {
+            try {
+                JSONObject q = new JSONObject(qJson == null ? "{}" : qJson);
+                int idx = -1;
+                for (int i = 0; i < qualities.size(); i++) {
+                    if (qualities.get(i).equals(q.optString("name", ""))) { idx = i; break; }
+                }
+                if (idx >= 0) selectQuality(idx);
+                return idx >= 0;
+            } catch (Exception e) { return false; }
         }
     }
 
@@ -646,6 +671,12 @@ public class BrowserActivity extends Activity {
         String name = intent != null ? intent.getStringExtra("name") : null;
         String pluginId = intent != null ? intent.getStringExtra("pluginId") : null;
         autoNext = intent == null || intent.getBooleanExtra("autoNext", true);
+        if (intent != null) {
+            resolvedItemId = intent.getStringExtra("itemId") == null ? "" : intent.getStringExtra("itemId");
+            resolvedEpisodeId = intent.getStringExtra("episodeId") == null ? "" : intent.getStringExtra("episodeId");
+            resolvedQualityId = intent.getStringExtra("qualityId") == null ? "" : intent.getStringExtra("qualityId");
+            resolvedTitle = intent.getStringExtra("name") == null ? "" : intent.getStringExtra("name");
+        }
         uaMode = getSharedPreferences("browser_settings", MODE_PRIVATE).getString("ua_mode", "mobile");
         if (!"pc".equals(uaMode)) uaMode = "mobile";
         currentName = name == null ? "" : name;
@@ -1007,9 +1038,64 @@ public class BrowserActivity extends Activity {
 
     private void selectQuality(int index) {
         if (index < 0 || index >= qualities.size()) return;
+        if (!resolvedItemId.isEmpty() && qjsHost != null && qjsHost.hasCapability(currentPluginId, "resolve")) {
+            resolvedQualityId = qualities.get(index);
+            invokeResolveAndApply("quality");
+            currentQualityIndex = index;
+            rebuildHudQualities();
+            return;
+        }
         currentQualityIndex = index;
         invokeCapability("setQuality", "[" + index + "]");
         rebuildHudQualities();
+    }
+
+    /** 插件声明 resolve 时：通过 resolve 重新解析当前条目，直链交给原生播放器，网页则加载页面。 */
+    private void invokeResolveAndApply(final String reason) {
+        if (resolvedItemId.isEmpty() || TextUtils.isEmpty(currentPluginId) || qjsHost == null) return;
+        JSONObject item = new JSONObject();
+        try {
+            item.put("id", resolvedItemId);
+            item.put("name", resolvedTitle);
+            item.put("url", currentUrl == null ? "" : currentUrl);
+        } catch (JSONException ignored) { }
+        JSONObject opts = new JSONObject();
+        try {
+            if (!resolvedEpisodeId.isEmpty()) opts.put("episodeId", resolvedEpisodeId);
+            if (!resolvedQualityId.isEmpty()) opts.put("qualityId", resolvedQualityId);
+        } catch (JSONException ignored) { }
+        final String pid = currentPluginId;
+        qjsHost.callExport(pid, "resolve", "[" + item.toString() + "," + opts.toString() + "]", "player",
+                "resolve", "", "{}", 12000, new QuickJsRuntimeHost.Callback() {
+                    @Override public void onResult(boolean ok, String payloadJson, String code, String message, String stack) {
+                        if (!ok || payloadJson == null) return;
+                        try {
+                            Object v = new org.json.JSONTokener(payloadJson).nextValue();
+                            if (!(v instanceof JSONObject)) return;
+                            JSONObject resolved = (JSONObject) v;
+                            JSONObject target = resolved.optJSONObject("target");
+                            if (target == null) return;
+                            final String type = target.optString("type", "");
+                            final String tu = target.optString("url", "");
+                            if ("stream".equals(type) && !tu.isEmpty()) {
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        if (!pid.equals(currentPluginId)) return;
+                                        closePlayerOverlays();
+                                        String title2 = resolved.optString("title", currentName);
+                                        com.android.tvremoteime.VideoPlayHelper.playUrl(BrowserActivity.this, tu, 0, false, true, title2);
+                                    }
+                                });
+                            } else if ("page".equals(type) && !tu.isEmpty()) {
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        if (pid.equals(currentPluginId)) openUrl(tu, true, pid);
+                                    }
+                                });
+                            }
+                        } catch (Exception ignored) { }
+                    }
+                });
     }
 
     private void cycleQuality(int delta) {
@@ -1195,6 +1281,12 @@ public class BrowserActivity extends Activity {
         if (index < 0 || index >= episodes.size()) return;
         JSONObject ep = episodes.get(index);
         closePlayerOverlays();
+        if (!resolvedItemId.isEmpty() && qjsHost != null && qjsHost.hasCapability(currentPluginId, "resolve")) {
+            resolvedEpisodeId = ep.optString("id", "");
+            if (resolvedEpisodeId.isEmpty()) resolvedEpisodeId = ep.optString("url", "");
+            invokeResolveAndApply("episode");
+            return;
+        }
         invokeCapability("playEpisode", "[" + ep.toString() + "]");
     }
 
