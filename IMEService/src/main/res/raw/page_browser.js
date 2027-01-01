@@ -630,7 +630,12 @@
             if (!d) return;
             if (isOk(d)) {
               if (d.kernel) kernelState.value = d.kernel;
-              api.toast.ok(d.msg || '内核已下载并安装');
+              var newId = d.item && d.item.id;
+              confirmBox('内核已下载并安装。是否立即选择该内核并重启应用使其生效？', '内核生效').then(function () {
+                activateAndRestart(newId);
+              }).catch(function () {
+                api.toast.ok(d.msg || '内核已下载并安装，可在下方手动选择并重启生效');
+              });
             } else {
               api.toast.err('下载失败：' + msgOf(d, '未知错误'));
             }
@@ -640,6 +645,25 @@
             api.toast.err('下载请求失败' + (e && e.message ? '：' + e.message : '（超时或网络错误）'));
           });
         }).catch(function () { });
+      }
+      function activateAndRestart(id) {
+        if (!id) { api.toast.err('内核 ID 缺失，请手动选择'); return; }
+        kernelBusyId.value = id;
+        api.post(api.urls.browserWebviewKernelActivate, { id: id }, { timeout: 30000 }).then(function (d) {
+          kernelBusyId.value = '';
+          if (!d) return;
+          if (isOk(d)) {
+            if (d.kernel) kernelState.value = d.kernel;
+            api.toast.ok('内核已选择，应用即将重启…');
+            setTimeout(function () {
+              api.post(api.urls.browserWebviewRestart, {}, { timeout: 15000 }).catch(function () { });
+            }, 500);
+          } else {
+            api.toast.err('选择失败：' + msgOf(d, '未知错误'));
+          }
+        }).catch(function () {
+          kernelBusyId.value = '';
+        });
       }
       function pickKernelFile() {
         if (kernelLocalInput.value) {
