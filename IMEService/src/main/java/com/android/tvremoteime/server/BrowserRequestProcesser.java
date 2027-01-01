@@ -482,7 +482,9 @@ public class BrowserRequestProcesser implements RequestProcesser {
         String mode = params.get("uaMode");
         if (!"pc".equals(mode) && !"mobile".equals(mode)) return errorJson("无效的 UA 设置").toString();
         context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE).edit().putString("ua_mode", mode).apply();
-        JSONObject out = messageJson("ok", "UA 设置已保存（下次打开网页生效）");
+        // 通知正在运行的浏览器页面立即应用新 UA（重载当前页）
+        try { com.android.tvremoteime.browser.BrowserActivity.updateUaMode(mode); } catch (Throwable ignored) { }
+        JSONObject out = messageJson("ok", "UA 设置已保存并立即生效");
         out.put("uaMode", mode);
         return out.toString();
     }

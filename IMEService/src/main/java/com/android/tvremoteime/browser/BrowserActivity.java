@@ -635,6 +635,28 @@ public class BrowserActivity extends Activity {
         return true;
     }
 
+    /** 设置页切换 UA 后立即作用于正在运行的页面：更新 WebView UA 并重载当前 URL。 */
+    public static void updateUaMode(final String mode) {
+        final String m = "pc".equals(mode) ? "pc" : "mobile";
+        WeakReference<BrowserActivity> ref = activeActivity;
+        final BrowserActivity a = ref == null ? null : ref.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        a.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    a.uaMode = m;
+                    if (a.webView != null) {
+                        a.applyUserAgent(a.webView.getSettings());
+                        String target = !TextUtils.isEmpty(a.currentPageUrl) ? a.currentPageUrl : a.currentUrl;
+                        if (!TextUtils.isEmpty(target)) a.webView.loadUrl(target);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "切换 UA 后重载页面失败", e);
+                }
+            }
+        });
+    }
+
     private void destroyWebViewNow() {
         try {
             if (webView != null) {
@@ -662,6 +684,9 @@ public class BrowserActivity extends Activity {
         pageBridge = new PageBridgeImpl();
         qjsHost.setPageBridge(pageBridge);
         refreshRuntime();
+        // 必须在 buildLayout() 创建 WebView 之前读取 UA 设置，否则 applyUserAgent 会误用默认 mobile
+        uaMode = getSharedPreferences("browser_settings", MODE_PRIVATE).getString("ua_mode", "mobile");
+        if (!"pc".equals(uaMode)) uaMode = "mobile";
         buildLayout();
         loadChannels();
         buildDrawer();
@@ -680,8 +705,6 @@ public class BrowserActivity extends Activity {
             resolvedQualityId = intent.getStringExtra("qualityId") == null ? "" : intent.getStringExtra("qualityId");
             resolvedTitle = intent.getStringExtra("name") == null ? "" : intent.getStringExtra("name");
         }
-        uaMode = getSharedPreferences("browser_settings", MODE_PRIVATE).getString("ua_mode", "mobile");
-        if (!"pc".equals(uaMode)) uaMode = "mobile";
         currentName = name == null ? "" : name;
         if (url != null && !url.trim().isEmpty()) {
             openUrl(url.trim(), true, pluginId == null ? "" : pluginId.trim());
@@ -1315,15 +1338,9 @@ public class BrowserActivity extends Activity {
     }
 
     private static String buildPcUserAgent(String defaultUa) {
-        String ver = "";
-        try {
-            if (defaultUa != null) {
-                java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)").matcher(defaultUa);
-                if (m.find()) ver = m.group(1);
-            }
-        } catch (Exception ignored) { }
-        if (ver.isEmpty()) ver = SPOOF_CHROME_VERSION;
-        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36";
+        // 统一使用伪装的高版本 Chrome 号，避免 PC 版站点按 UA 版本拦截
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
+                + SPOOF_CHROME_VERSION + " Safari/537.36";
     }
 
     private String currentUserAgent() {

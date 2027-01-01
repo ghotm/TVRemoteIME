@@ -367,7 +367,7 @@
         uaMode.value = mode;
         api.post(api.urls.browserSettings, { uaMode: mode }, { timeout: 10000 }).then(function (d) {
           if (!d) return;
-          if (isOk(d)) api.toast.ok('已切换为' + (mode === 'pc' ? 'PC版 Chrome UA' : '移动版默认 UA') + '（下次打开网页生效）');
+          if (isOk(d)) api.toast.ok('已切换为' + (mode === 'pc' ? 'PC版 Chrome UA' : '移动版默认 UA') + '，已立即生效');
           else api.toast.err('保存失败：' + msgOf(d, '未知错误'));
         });
       }
