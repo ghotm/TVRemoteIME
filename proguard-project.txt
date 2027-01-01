@@ -128,3 +128,10 @@
 -keepclassmembers class com.android.tvremoteime.browser.BrowserActivity$NativeTouchBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# WebViewUpgrade：通过运行时反射解析 @ClassType/@ClassName/@Method 等注解访问 framework 内部类，
+# 注解、反射接口（被 Renderer 代理）与注解引用值必须完整保留，否则 release 混淆后报
+# "interface xxx must use interface ClassType or ClassName"
+-keep class com.norman.webviewup.** { *; }
+-keep @interface com.norman.webviewup.lib.reflect.annotation.** { *; }
+-dontwarn com.norman.webviewup.**
