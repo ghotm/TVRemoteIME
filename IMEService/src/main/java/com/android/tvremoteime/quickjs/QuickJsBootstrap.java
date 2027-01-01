@@ -101,7 +101,7 @@ globalThis.__tvHostDeliverEvent=function(json){
 globalThis.__tvInvokeExport=function(exportName, callId, argsJson, envJson, mode, method, group, paramsJson){
   var args=parseJson(argsJson,'[]');
   if(!Array.isArray(args))args=[];
-  if(mode==='catalog') args=[parseJson(paramsJson,'{}')];
+  if(mode==='catalog' && exportName!=='resolve') args=[parseJson(paramsJson,'{}')];
   var env=makeEnv(envJson, mode, method, group, paramsJson);
   var ctx=makeCtx(env);
   var ns=globalThis.__tvModuleExports;
