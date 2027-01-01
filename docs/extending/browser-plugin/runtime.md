@@ -116,6 +116,7 @@ if (v.found) {
 | `play()` | 播放 |
 | `pause()` | 暂停 |
 | `seek(delta)` | 快进/快退 |
+| `fullscreen()` | 触发宿主全屏引擎（点击页面全屏按钮或 CSS 伪全屏铺满窗口） |
 | `refresh()` | 重新查找主 video |
 
 主 video 默认取面积最大的可见 `<video>`（含开放 shadow DOM）。插件可实现 `pickVideo(ctx)` 返回选择器字符串、DOM 句柄，或包含 video 的容器选择器，宿主会让 Page Agent 优先使用该 video，找不到时回退默认查找。

@@ -182,6 +182,7 @@ function handleVideo(op,args){
   if(op==='pause')return {val:defaultPause()};
   if(op==='seek')return {val:defaultSeek(args.delta)};
   if(op==='subscribe'){attach(findVideo());return {val:true};}
+  if(op==='fullscreen')return {val:defaultFullscreen()};
   return {err:'unknown-op'};
 }
 function finish(callId,r){
@@ -204,7 +205,7 @@ window.__tvPageAgent={
     op=String(op||'');
     try{
       if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
-      if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'){finish(callId,handleVideo(op.substring(6),args));return;}
+      if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'||op==='video.fullscreen'){finish(callId,handleVideo(op.substring(6),args));return;}
       if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){finish(callId,handlePlayer(op.substring(7),args));return;}
       if(op==='popup.detect'){finish(callId,{val:detectPopup()});return;}
       if(op==='popup.genericClose'){finish(callId,{val:genericClosePopup()});return;}
@@ -243,7 +244,8 @@ function reportPageError(kind,msg,src,line){
 }
 window.addEventListener('error',function(ev){reportPageError('error',ev&&ev.message,ev&&ev.filename,ev&&ev.lineno);},true);
 window.addEventListener('unhandledrejection',function(ev){var r=ev&&ev.reason;reportPageError('unhandledrejection',r&&r.message?r.message:String(r),'',0);});
-setInterval(function(){playAll();reportPopup();reportVideoPresence();},1500);
+function autoFullscreen(){try{if(!window.__tvFullscreen)return;var v=findVideo();if(!v)return;if(!(v.readyState>=2)||v.paused)return;if(window.__tvFullscreen.isFull&&window.__tvFullscreen.isFull())return;if(window.__tvFullscreen.autoRequest)window.__tvFullscreen.autoRequest();}catch(e){}}
+setInterval(function(){playAll();reportPopup();reportVideoPresence();autoFullscreen();},1500);
 playAll();
 setTimeout(reportPopup,1200);
 nativeEvent({event:'pageReady'});

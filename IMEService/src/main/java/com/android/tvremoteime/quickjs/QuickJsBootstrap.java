@@ -46,6 +46,7 @@ function makeVideoCtl(state, mode){
   ctl.play=function(){ return vhc('video.play',{}).then(unwrap).then(function(r){ return !!r; }); };
   ctl.pause=function(){ return vhc('video.pause',{}).then(unwrap).then(function(r){ return !!r; }); };
   ctl.seek=function(d){ return vhc('video.seek',{delta:Number(d)||0}).then(unwrap).then(function(r){ return !!r; }); };
+  ctl.fullscreen=function(){ return vhc('video.fullscreen',{}).then(unwrap).then(function(r){ return !!r; }); };
   ctl.refresh=function(){ return vhc('video.get',{}).then(function(s){ apply(s); return ctl; }); };
   ctl.on=function(ev,cb){
     if(typeof cb!=='function')return Promise.resolve(false);

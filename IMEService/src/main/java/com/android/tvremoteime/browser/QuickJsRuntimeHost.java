@@ -984,6 +984,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         if ("video.pause".equals(m)) return pageTool(entry, "video.pause", args);
         if ("video.seek".equals(m)) return pageTool(entry, "video.seek", args);
         if ("video.subscribe".equals(m)) return pageTool(entry, "video.subscribe", args);
+        if ("video.fullscreen".equals(m)) return pageTool(entry, "video.fullscreen", args);
         if ("navigate".equals(m)) return pageTool(entry, "navigate", args);
         if ("episodes.set".equals(m)) return pageTool(entry, "episodes.set", args);
         if ("qualities.set".equals(m)) return pageTool(entry, "qualities.set", args);

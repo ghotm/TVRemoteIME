@@ -2677,7 +2677,7 @@ public class BrowserActivity extends Activity {
                 + "function tick(){try{if(CSS_FS&&FS_VIDEO){var cur=findVideo();if(!document.contains(FS_VIDEO)||!visible(FS_VIDEO)||(cur&&cur!==FS_VIDEO)){cssExit();}}tryFullscreen();}catch(e){}}\n"
                 + "document.addEventListener('fullscreenchange',function(){if(!nativeFs()&&!CSS_FS)EXITED=true;});\n"
                 + "window.__tvFsExit=function(){EXITED=true;};\n"
-                + "window.__tvFullscreen={request:function(){EXITED=false;lastTry=0;attempts=0;if(CSS_FS)cssExit();tick();},try:tick,exit:function(){var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}if(had)EXITED=true;return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
+                + "window.__tvFullscreen={request:function(){EXITED=false;lastTry=0;attempts=0;if(CSS_FS)cssExit();tick();},autoRequest:function(){if(EXITED||nativeFs()||CSS_FS)return;tryFullscreen();},try:tick,exit:function(){var had=false;try{if(document.fullscreenElement||document.webkitFullscreenElement){had=true;if(document.exitFullscreen)document.exitFullscreen();else if(document.webkitExitFullscreen)document.webkitExitFullscreen();}}catch(e){}if(CSS_FS){had=cssExit()||had;}if(had)EXITED=true;return had;},isFull:function(){return nativeFs()||CSS_FS;}};\n"
                 + "setInterval(tick,1500);\n"
                 + "})();";
     }
