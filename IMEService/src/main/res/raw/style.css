@@ -594,6 +594,7 @@ img { max-width: 100%; }
 .tv-browser-debug-row{padding:10px 12px;border-bottom:1px solid #E0F2FE;font-size:14px}
 .tv-browser-debug-meta{color:#0369A1;font-size:13px;margin-bottom:4px}
 .tv-browser-debug-msg{color:#0C2A3F;white-space:pre-wrap;word-break:break-word}
+.tv-kernel-badge{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;font-size:12px;background:#E6F4FF;color:#1677FF;vertical-align:middle}
 .tv-browser-debug-stack{color:#64748B;font-size:12px;white-space:pre-wrap;margin-top:4px;max-height:120px;overflow:auto}
 .tv-browser-group-search{display:flex;gap:10px;align-items:center;margin:8px 0 10px}
 .tv-browser-group-search .el-input{flex:1 1 auto;min-width:0}

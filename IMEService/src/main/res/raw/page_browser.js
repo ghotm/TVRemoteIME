@@ -547,6 +547,48 @@
           });
         }).catch(function () { });
       }
+      function kernelActiveName() {
+        var k = kernelState.value;
+        if (!k) return '';
+        var name = '';
+        var id = k.activeId || k.approvedId || '';
+        var list = k.installed || [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].id === id) { name = list[i].name || ''; break; }
+        }
+        return name;
+      }
+      function kernelActiveLabel() {
+        var k = kernelState.value;
+        if (!k) return '';
+        var name = kernelActiveName();
+        var ver = k.activeVersion || k.approvedVersion || '';
+        var pkg = k.activePackage || k.approvedPackage || '';
+        if (pkg || ver) {
+          return (name ? name + ' · ' : '') + (pkg || '') + (ver ? ' ' + ver : '');
+        }
+        if (k.upgradeCompleted && k.upgradePackage) {
+          return k.upgradePackage + (k.upgradeVersion ? ' ' + k.upgradeVersion : '');
+        }
+        return '';
+      }
+      function kernelCurrentName() {
+        var k = kernelState.value;
+        if (!k) return '';
+        if (k.systemPackage || k.systemVersion) {
+          return (k.systemPackage || '-') + (k.systemVersion ? ' ' + k.systemVersion : '');
+        }
+        if (k.upgradeProcessing) return '系统内核（外部内核准备中…）';
+        return '-';
+      }
+      function kernelCurrentBadge() {
+        var k = kernelState.value;
+        if (!k) return '';
+        if (k.upgradeCompleted) return '外部内核';
+        if (k.upgradeFailed) return '系统内核（加载失败已回退）';
+        if (k.upgradeProcessing) return '系统内核（准备中）';
+        return '系统内核';
+      }
       function fmtKernelSize(b) {
         if (!b || b <= 0) return '';
         if (b >= 1024 * 1024) return (b / 1024 / 1024).toFixed(1) + 'MB';
@@ -1048,7 +1090,7 @@
         kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
         kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
         uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy,
-        kernelDownloadText: kernelDownloadText
+        kernelDownloadText: kernelDownloadText, kernelCurrentName: kernelCurrentName, kernelCurrentBadge: kernelCurrentBadge, kernelActiveLabel: kernelActiveLabel
       };
     },
     template:
@@ -1301,11 +1343,11 @@
       '    <tv-card title="内核管理" icon="Monitor">' +
       '      <p class="tv-hint-text">下载或上传新版 WebView 内核 APK，选中后重启应用即可在应用内使用新内核（仅影响本应用，不改系统）。未选择时使用系统 WebView。下载直连失败会自动切换内置加速源。</p>' +
       '      <div class="tv-browser-debug-list tv-mt" v-if="kernelState">' +
-      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ \'当前运行内核：\' + (kernelState.systemPackage || (kernelState.upgradeProcessing ? \'系统内核（外部内核准备中，替换完成后可显示）\' : \'-\')) + \' \' + (kernelState.systemVersion || \'\') }}' +
-      '          <template v-if="kernelState.upgradeCompleted">（已加载外部内核 {{ kernelState.upgradePackage }} {{ kernelState.upgradeVersion }}）</template>' +
-      '          <template v-else-if="kernelState.upgradeFailed">（外部内核加载失败：{{ kernelState.lastApplyError || \'未知原因\' }}，已回退系统内核）</template>' +
+      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg"><b>当前使用的内核：</b>{{ kernelCurrentName() }}' +
+      '          <span class="tv-kernel-badge">{{ kernelCurrentBadge() }}</span>' +
+      '          <template v-if="kernelState.upgradeFailed">（{{ kernelState.lastApplyError || \'未知原因\' }}）</template>' +
       '        </div></div>' +
-      '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelState.approvedPackage || kernelState.approvedId }} {{ kernelState.approvedVersion || \'\' }}' +
+      '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelActiveLabel() }}' +
       '          <template v-if="kernelState.restartRequired">（需重启应用生效）</template><template v-else>（已生效）</template>' +
       '        </div></div>' +
       '      </div>' +
