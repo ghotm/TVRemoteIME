@@ -235,25 +235,34 @@
         var expired = ttl <= 0 || (Date.now() - fetched) > ttl * 1000;
         return expired && g.refreshOnOpen !== false;
       }
+      var pendingRefresh = null;
       function refreshGroup(g, force) {
-        if (!g || !g.dynamic || groupRefreshing.value) return;
+        if (!g || !g.dynamic) return;
+        if (groupRefreshing.value) { pendingRefresh = { g: g, force: force }; return; }
         groupRefreshing.value = true;
         groupRefreshError.value = '';
+        function finish() {
+          groupRefreshing.value = false;
+          var next = pendingRefresh;
+          pendingRefresh = null;
+          if (next) refreshGroup(next.g, next.force);
+        }
         api.post(api.urls.browserCatalogRefresh, {
           pluginId: g.pluginId || '', groupId: g.groupId || '', force: force ? 'true' : 'false'
         }, { timeout: 40000, silent: true }).then(function (d) {
-          groupRefreshing.value = false;
-          if (!d) { groupRefreshError.value = '刷新失败，请重试'; return; }
+          if (!d) { groupRefreshError.value = '刷新失败，请重试'; finish(); return; }
           if (d.code === 'ok') {
             g.vods = d.items || [];
             g.fetchedAt = d.fetchedAt || Date.now();
             g.stale = false;
             g.error = '';
+            finish();
             return;
           }
           groupRefreshError.value = d.msg || '刷新失败，请重试';
           if (Array.isArray(d.items)) g.vods = d.items;
           loadMenu();
+          finish();
         });
       }
       function selectTag(tag) {
