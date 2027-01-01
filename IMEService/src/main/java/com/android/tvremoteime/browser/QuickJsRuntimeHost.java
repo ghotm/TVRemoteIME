@@ -262,6 +262,8 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
             if (!env.has("prevUrl")) env.put("prevUrl", "");
             if (!env.has("host")) env.put("host", "");
             if (!env.has("channelKey")) env.put("channelKey", "");
+            if (!env.has("uaMode")) env.put("uaMode", "mobile");
+            if (!env.has("userAgent")) env.put("userAgent", "");
         } catch (JSONException ignored) { }
         return env;
     }

@@ -55,6 +55,7 @@
       var activeCat = ref('');
       var search = ref('');
       var autoNext = ref(loadAutoNext());
+      var uaMode = ref('mobile');
       var openBusy = ref(false);
       var groupRefreshing = ref(false);
       var groupRefreshError = ref('');
@@ -322,6 +323,22 @@
           if (!d) return;
           if (isOk(d)) api.toast.ok('已打开登录页，请在电视上扫码登录');
           else api.toast.err('打开登录页失败：' + msgOf(d, '未知错误'));
+        });
+      }
+
+      function loadSettings() {
+        api.get(api.urls.browserSettings, null, { timeout: 10000, silent: true }).then(function (d) {
+          if (d && (d.uaMode === 'pc' || d.uaMode === 'mobile')) uaMode.value = d.uaMode;
+        });
+      }
+
+      function changeUaMode(v) {
+        var mode = v === 'pc' ? 'pc' : 'mobile';
+        uaMode.value = mode;
+        api.post(api.urls.browserSettings, { uaMode: mode }, { timeout: 10000 }).then(function (d) {
+          if (!d) return;
+          if (isOk(d)) api.toast.ok('已切换为' + (mode === 'pc' ? 'PC版 Chrome UA' : '移动版默认 UA') + '（下次打开网页生效）');
+          else api.toast.err('保存失败：' + msgOf(d, '未知错误'));
         });
       }
 
@@ -783,7 +800,7 @@
         });
       }
 
-      onMounted(function () { loadMenu(); });
+      onMounted(function () { loadMenu(); loadSettings(); });
 
       return {
         view: view, switchView: switchView,
@@ -793,7 +810,7 @@
         activeCat: activeCat, activeTag: activeTag, activeGroup: activeGroup,
         selectCategory: selectCategory, categoryName: categoryName, selectTag: selectTag,
         search: search, searchHits: searchHits, searchShown: searchShown, searchTruncated: searchTruncated,
-        autoNext: autoNext, toggleAutoNext: toggleAutoNext,
+        autoNext: autoNext, toggleAutoNext: toggleAutoNext, uaMode: uaMode, changeUaMode: changeUaMode,
         openBusy: openBusy, groupRefreshing: groupRefreshing, groupRefreshError: groupRefreshError, refreshGroup: refreshGroup, openChannel: openChannel, openLogin: openLogin, loadMenu: loadMenu, groupSearch: groupSearch, groupSearchBusy: groupSearchBusy, groupSearchError: groupSearchError, groupSearchItems: groupSearchItems, groupSearchKeyword: groupSearchKeyword, doGroupSearch: doGroupSearch, clearGroupSearch: clearGroupSearch,
         // 插件管理
         pluginsData: pluginsData, pluginsLoaded: pluginsLoaded, pluginsLoading: pluginsLoading, pluginsError: pluginsError,
@@ -824,6 +841,11 @@
       '  <tv-page-head title="网页视频" subtitle="频道由已安装插件提供；点击频道在电视上打开网页版并自动全屏播放，播放中按电视遥控的 MENU 键可侧边切台">' +
       '    <template #right>' +
       '      <div class="tv-row tv-row-gap tv-browser-top">' +
+      '        <span class="tv-sub">浏览器 UA</span>' +
+      '        <el-select :model-value="uaMode" @change="changeUaMode" size="small" style="width:160px">' +
+      '          <el-option label="移动版（默认）" value="mobile"/>' +
+      '          <el-option label="PC版（Chrome）" value="pc"/>' +
+      '        </el-select>' +
       '        <el-checkbox :model-value="autoNext" @change="toggleAutoNext">自动连播下一集</el-checkbox>' +
       '      </div>' +
       '    </template>' +

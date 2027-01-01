@@ -62,6 +62,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/catalog/search":
                 case "/browser/debug":
                 case "/browser/debug/source":
+                case "/browser/settings":
                     return true;
             }
             return false;
@@ -75,6 +76,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/cookieClear":
                 case "/browser/catalog/refresh":
                 case "/browser/debug/clear":
+                case "/browser/settings":
                 case "/browser/webview/forceStop":
                 case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
@@ -123,6 +125,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     }
                     case "/browser/debug/source":
                         return jsonResponse(handleDebugSource(params));
+                    case "/browser/settings":
+                        return jsonResponse(handleGetSettings());
                     default:
                         return jsonResponse(errorJson("未知接口"));
                 }
@@ -143,6 +147,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/debug/clear":
                     DebugLogStore.getInstance().clear();
                     return jsonResponse(messageJson("ok", "日志已清理").toString());
+                case "/browser/settings":
+                    return jsonResponse(handlePostSettings(params));
                 case "/browser/webview/forceStop":
                     return jsonResponse(BrowserActivity.forceFinishActive()
                             ? messageJson("ok", "已强制结束 WebView").toString()
@@ -329,6 +335,24 @@ public class BrowserRequestProcesser implements RequestProcesser {
             Log.w(TAG, "本地安装插件失败", e);
             return errorJson(e.getMessage() == null ? "安装失败" : e.getMessage()).toString();
         }
+    }
+
+    private String handleGetSettings() throws JSONException {
+        String mode = context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE).getString("ua_mode", "mobile");
+        if (!"pc".equals(mode)) mode = "mobile";
+        JSONObject out = new JSONObject();
+        out.put("code", "ok");
+        out.put("uaMode", mode);
+        return out.toString();
+    }
+
+    private String handlePostSettings(Map<String, String> params) throws JSONException {
+        String mode = params.get("uaMode");
+        if (!"pc".equals(mode) && !"mobile".equals(mode)) return errorJson("无效的 UA 设置").toString();
+        context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE).edit().putString("ua_mode", mode).apply();
+        JSONObject out = messageJson("ok", "UA 设置已保存（下次打开网页生效）");
+        out.put("uaMode", mode);
+        return out.toString();
     }
 
     private String handleOpen(String name, String url, String autoNext, String pluginId) throws JSONException {

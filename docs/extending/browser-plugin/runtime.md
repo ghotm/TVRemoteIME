@@ -23,14 +23,18 @@ ctx.env = {
   channelKey,
   pageUrl,
   prevUrl,
-  host
+  host,
+  uaMode: 'mobile' | 'pc',
+  userAgent
 };
 ```
 
 - `mode`：当前调用来源；
 - `method` / `group` / `params`：本次调用创建时的只读快照；
 - `pageUrl` / `prevUrl` / `host`：实时 getter，无页面或域外为空/脱敏；
-- `channel`：当前播放频道信息。
+- `channel`：当前播放频道信息；
+- `uaMode`：网页视频设置里的 UA 模式（`mobile` 默认系统 UA，`pc` 桌面 Chrome UA）；
+- `userAgent`：当前页面实际使用的 UA 字符串。
 
 不要假设 `await` 之后 `ctx.env` 不变。如果需要固定值，请在函数开头拷贝。
 

@@ -178,6 +178,7 @@ public class BrowserActivity extends Activity {
     private String currentUrl = "";
     private String currentName = "";
     private boolean autoNext = true;
+    private String uaMode = "mobile";
     private volatile String previousPageUrl = "";
     private volatile String currentPageUrl = "";
 
@@ -381,6 +382,8 @@ public class BrowserActivity extends Activity {
                     env.put("channelKey", currentPluginId + ":" + stripTrailingSlash(currentUrl));
                 }
                 env.put("channel", ch == null ? JSONObject.NULL : c);
+                env.put("uaMode", uaMode);
+                env.put("userAgent", currentUserAgent());
             } catch (JSONException ignored) { }
             return env;
         }
@@ -643,6 +646,8 @@ public class BrowserActivity extends Activity {
         String name = intent != null ? intent.getStringExtra("name") : null;
         String pluginId = intent != null ? intent.getStringExtra("pluginId") : null;
         autoNext = intent == null || intent.getBooleanExtra("autoNext", true);
+        uaMode = getSharedPreferences("browser_settings", MODE_PRIVATE).getString("ua_mode", "mobile");
+        if (!"pc".equals(uaMode)) uaMode = "mobile";
         currentName = name == null ? "" : name;
         if (url != null && !url.trim().isEmpty()) {
             openUrl(url.trim(), true, pluginId == null ? "" : pluginId.trim());
@@ -1184,6 +1189,35 @@ public class BrowserActivity extends Activity {
         invokeCapability("playEpisode", "[" + ep.toString() + "]");
     }
 
+    private void applyUserAgent(WebSettings ws) {
+        if (ws == null) return;
+        if ("pc".equals(uaMode)) {
+            ws.setUserAgentString(buildPcUserAgent(WebSettings.getDefaultUserAgent(this)));
+        } else {
+            // 移动版使用系统 WebView 默认 UA：B 站等站点下发移动页，旧内核下移动页播放器可正常播放
+            ws.setUserAgentString("");
+        }
+    }
+
+    private static String buildPcUserAgent(String defaultUa) {
+        String ver = "";
+        try {
+            if (defaultUa != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9]+(?:\\.[0-9]+)*)").matcher(defaultUa);
+                if (m.find()) ver = m.group(1);
+            }
+        } catch (Exception ignored) { }
+        if (ver.isEmpty()) ver = "83.0.4103.120";
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36";
+    }
+
+    private String currentUserAgent() {
+        if ("pc".equals(uaMode)) return buildPcUserAgent(WebSettings.getDefaultUserAgent(this));
+        String d = "";
+        try { d = WebSettings.getDefaultUserAgent(this); } catch (Exception ignored) { }
+        return d == null ? "" : d;
+    }
+
     private void createWebView() {
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -1202,8 +1236,7 @@ public class BrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
-        // 使用系统 WebView 默认 UA：B 站等站点下发移动页，旧内核下移动页播放器可正常播放
-        ws.setUserAgentString("");
+        applyUserAgent(ws);
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
