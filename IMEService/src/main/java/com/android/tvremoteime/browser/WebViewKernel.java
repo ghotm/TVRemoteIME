@@ -512,12 +512,40 @@ public final class WebViewKernel {
                 .apply();
     }
 
-    public static void deleteKernel(Context context, String id) {
+    /**
+     * 卸载一个本地内核：删除 APK 与沙盒缓存；若该内核是当前已生效（active）的，
+     * 拒绝删除并提示先切换回系统内核；若是已选待生效（approved）的，删除时一并清除选择。
+     */
+    public static void deleteKernel(Context context, String id) throws IOException {
         Context app = context.getApplicationContext();
         String sid = safeId(id);
+        SharedPreferences sp = prefs(app);
+        String activeId = sp.getString(KEY_ACTIVE, "");
+        if (sid.equals(activeId)) {
+            throw new IOException("该内核正在使用中，请先恢复系统内核并重启应用后再卸载");
+        }
+        try { deleteSandboxCache(app, sid); } catch (Throwable ignored) { }
         File apk = new File(kernelsDir(app), sid + ".apk");
-        if (apk.exists()) apk.delete();
-        if (sid.equals(prefs(app).getString(KEY_APPROVED, ""))) clearActive(app);
+        if (!apk.exists()) throw new IOException("内核不存在：" + id);
+        if (!apk.delete()) throw new IOException("删除内核文件失败：" + id);
+        if (sid.equals(sp.getString(KEY_APPROVED, ""))) clearActive(app);
+        logKernel("uninstall-ok", "", "已卸载内核：" + id);
+    }
+
+    /**
+     * 清理内核在 WebViewUpgrade 沙盒中的缓存副本（getDir("package_webview")/<md5(identifier)>）。
+     * identifier 与 {@link com.norman.webviewup.lib.source.UpgradeFileSource} 一致：
+     * 源 APK 的 path_lastModified_length。
+     */
+    private static void deleteSandboxCache(Context app, String id) throws Exception {
+        File apk = new File(kernelsDir(app), id + ".apk");
+        String identifier = apk.getPath() + "_" + apk.lastModified() + "_" + apk.length();
+        String md5 = com.norman.webviewup.lib.util.FileUtils.md5(identifier);
+        File dir = new File(app.getDir("package_webview", Context.MODE_PRIVATE), md5);
+        if (dir.exists()) com.norman.webviewup.lib.util.FileUtils.delete(dir);
+        // 同步清除 UpgradePathSource 里该 archiveKey 的成功标记
+        SharedPreferences sp = app.getSharedPreferences("UPGRADE_PATH_SOURCE", Context.MODE_PRIVATE);
+        sp.edit().remove(identifier).apply();
     }
 
     // ------------------------------------------------------------ 索引列表

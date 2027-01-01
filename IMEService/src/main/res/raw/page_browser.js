@@ -106,6 +106,7 @@
       var kernelCatalogBusy = ref(false);
       var kernelCatalogError = ref('');
       var kernelBusyId = ref('');
+      var kernelUninstallBusy = ref('');
       var kernelLocalFile = ref(null);
       var kernelLocalFileName = ref('');
       var kernelLocalInput = ref(null);
@@ -529,6 +530,31 @@
           kernelCatalogBusy.value = false;
           kernelCatalogError.value = '获取内核列表失败，请确认电视端服务正常';
         });
+      }
+      function uninstallKernel(k) {
+        if (!k || !k.id) return;
+        if (k.active) {
+          api.toast.err('该内核正在使用中，请先切换回系统内核并重启应用后再卸载');
+          return;
+        }
+        var tip = (k.approved ? '该内核已被选为待生效内核，卸载将同时取消选择。' : '')
+          + '确定卸载内核 ' + (k.name || '') + ' ' + (k.version || '') + ' 吗？删除后需重新下载或上传。';
+        confirmBox(tip, '卸载内核').then(function () {
+          kernelUninstallBusy.value = k.id;
+          api.post(api.urls.browserWebviewKernelDelete, { id: k.id }, { timeout: 30000 }).then(function (d) {
+            kernelUninstallBusy.value = '';
+            if (!d) return;
+            if (isOk(d)) {
+              if (d.kernel) kernelState.value = d.kernel;
+              api.toast.ok(d.msg || '内核已卸载');
+            } else {
+              api.toast.err('卸载失败：' + msgOf(d, '未知错误'));
+            }
+          }).catch(function (e) {
+            kernelUninstallBusy.value = '';
+            api.toast.err('卸载请求失败' + (e && e.message ? '：' + e.message : ''));
+          });
+        }).catch(function () { });
       }
       function activateKernel(id) {
         if (!id) return;
@@ -1172,7 +1198,7 @@
         loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
         kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
         kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
-        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy, cancelKernelDownload: cancelKernelDownload, copyKernelUrl: copyKernelUrl,
+        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy, cancelKernelDownload: cancelKernelDownload, copyKernelUrl: copyKernelUrl, uninstallKernel: uninstallKernel, kernelUninstallBusy: kernelUninstallBusy,
         kernelDownloadText: kernelDownloadText, kernelCurrentName: kernelCurrentName, kernelCurrentBadge: kernelCurrentBadge, kernelActiveLabel: kernelActiveLabel
       };
     },
@@ -1455,6 +1481,7 @@
       '            <template v-if="k.active">【已生效】</template><template v-else-if="k.approved">【已选，待重启】</template></div>' +
       '          <div class="tv-row tv-row-gap">' +
       '            <el-button size="small" type="primary" :loading="kernelBusyId === k.id" :disabled="k.approved && k.active" @click="activateKernel(k.id)">选择此内核</el-button>' +
+      '            <el-button size="small" type="danger" plain :loading="kernelUninstallBusy === k.id" :disabled="k.active" @click="uninstallKernel(k)">卸载</el-button>' +
       '          </div>' +
       '        </div>' +
       '      </div>' +

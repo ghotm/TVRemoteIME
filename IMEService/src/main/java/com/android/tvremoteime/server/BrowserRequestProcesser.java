@@ -91,6 +91,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/webview/kernel/installLocal":
                 case "/browser/webview/kernel/download":
                 case "/browser/webview/kernel/downloadCancel":
+                case "/browser/webview/kernel/delete":
                 case "/browser/webview/kernel/activate":
                 case "/browser/webview/kernel/clear":
                 case "/browser/webview/restart":
@@ -252,6 +253,20 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     }
                     out.put("kernel", WebViewKernel.state(context));
                     return jsonResponse(out.toString());
+                }
+                case "/browser/webview/kernel/delete": {
+                    JSONObject out = new JSONObject();
+                    try {
+                        String id = params.get("id");
+                        if (id == null || id.trim().isEmpty()) return jsonResponse(errorJson("缺少内核 ID").toString());
+                        WebViewKernel.deleteKernel(context, id.trim());
+                        out.put("code", "ok");
+                        out.put("msg", "内核已卸载");
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    } catch (Exception e) {
+                        return jsonResponse(errorJson(e.getMessage() == null ? "卸载内核失败" : e.getMessage()).toString());
+                    }
                 }
                 case "/browser/webview/kernel/activate": {
                     JSONObject out = new JSONObject();
