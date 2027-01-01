@@ -70,6 +70,8 @@ public final class WebViewKernel {
     private static volatile boolean sDlActive = false;
     private static volatile long sDlRead = 0;
     private static volatile long sDlTotal = 0;
+    // 最近一次下载结果（成功/失败 + 说明），供调试页展示
+    private static volatile String sLastDownload = "";
 
     private WebViewKernel() { }
 
@@ -153,6 +155,18 @@ public final class WebViewKernel {
         }
     }
 
+    private static void logKernel(String event, String code, String message) {
+        try {
+            DebugLogStore.getInstance().add("browser", "kernel", "download", event, code, message, "", "");
+        } catch (Throwable ignored) { }
+    }
+
+    private static void recordLastDownload(boolean ok, String message) {
+        String time = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                .format(new java.util.Date());
+        sLastDownload = (ok ? "成功" : "失败") + " · " + message + " · " + time;
+    }
+
     private static void logStartup(Context app, String event, String message, String id) {
         try {
             DebugLogStore.getInstance().add("browser", "kernel", "startup", event, "",
@@ -223,6 +237,7 @@ public final class WebViewKernel {
             o.put("installed", true);
             o.put("active", id.equals(prefs(app).getString(KEY_APPROVED, "")));
         } catch (Exception ignored) { }
+        logKernel("install-ok", "", "内核 APK 校验并安装成功：" + pkg + " " + ver + "（id=" + id + "）");
         return o;
     }
 
@@ -233,29 +248,45 @@ public final class WebViewKernel {
         if (sDlActive) throw new IOException("已有内核正在下载，请等待完成后再试");
         Context app = context.getApplicationContext();
         java.util.List<String> candidates = buildCandidates(app, u, KEY_DOWNLOAD_SOURCE);
+        logKernel("download-start", "", "开始下载内核：" + (name == null ? u : name) + "，候选源 " + candidates.size() + " 个");
         sDlActive = true;
         sDlRead = 0;
         sDlTotal = 0;
+        long startAt = System.currentTimeMillis();
         try {
             StringBuilder errors = new StringBuilder();
             for (String cand : candidates) {
+                long t0 = System.currentTimeMillis();
                 try {
                     JSONObject installed = downloadOnce(app, cand, name);
+                    long cost = System.currentTimeMillis() - t0;
                     prefs(app).edit().putString(KEY_DOWNLOAD_SOURCE, cand).apply();
                     try {
                         installed.put("sourceUrl", cand);
                         installed.put("viaMirror", !cand.equals(u));
                     } catch (Exception ignored) { }
+                    String okMsg = "下载完成：" + (name == null ? u : name)
+                            + "（" + (installed.optLong("size", 0) / 1024 / 1024) + "MB，"
+                            + hostOf(cand) + (cand.equals(u) ? " 直连" : " 加速源") + "，耗时 " + (cost / 1000) + "s）";
+                    logKernel("download-ok", "", okMsg);
+                    recordLastDownload(true, okMsg);
                     return installed;
                 } catch (IOException e) {
+                    String err = hostOf(cand) + ": " + e.getMessage();
+                    logKernel("download-source-failed", "download-failed", "下载源失败：" + err + "，尝试下一源");
                     if (errors.length() > 0) errors.append("；");
-                    errors.append(hostOf(cand)).append(": ").append(e.getMessage());
+                    errors.append(err);
                 } catch (Throwable t) {
+                    String err = hostOf(cand) + ": " + shortError(t);
+                    logKernel("download-source-failed", "download-failed", "下载源失败：" + err + "，尝试下一源");
                     if (errors.length() > 0) errors.append("；");
-                    errors.append(hostOf(cand)).append(": ").append(shortError(t));
+                    errors.append(err);
                 }
             }
-            throw new IOException("所有下载源均失败（" + errors + "）");
+            String failMsg = "所有下载源均失败（" + errors + "）";
+            logKernel("download-failed", "download-failed", failMsg);
+            recordLastDownload(false, failMsg);
+            throw new IOException(failMsg);
         } finally {
             sDlActive = false;
             sDlRead = 0;
@@ -407,11 +438,16 @@ public final class WebViewKernel {
                     } catch (Exception ignored) { }
                     break;
                 } catch (Exception e) {
+                    String err = hostOf(cand) + ": " + shortError(e);
+                    logKernel("index-source-failed", "index-failed", "内核索引源失败：" + err);
                     if (errors.length() > 0) errors.append("；");
-                    errors.append(hostOf(cand)).append(": ").append(shortError(e));
+                    errors.append(err);
                 }
             }
-            if (text == null) throw new IOException("无法获取内核索引（" + errors + "）");
+            if (text == null) {
+                logKernel("index-failed", "index-failed", "无法获取内核索引（" + errors + "）");
+                throw new IOException("无法获取内核索引（" + errors + "）");
+            }
         }
         JSONObject root;
         try {
@@ -527,6 +563,7 @@ public final class WebViewKernel {
             out.put("downloading", sDlActive);
             out.put("downloadRead", sDlRead);
             out.put("downloadTotal", sDlTotal);
+            out.put("lastDownload", sLastDownload);
             JSONArray local = new JSONArray();
             File dir = kernelsDir(app);
             File[] files = dir.listFiles();

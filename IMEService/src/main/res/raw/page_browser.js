@@ -634,9 +634,10 @@
             } else {
               api.toast.err('下载失败：' + msgOf(d, '未知错误'));
             }
-          }).catch(function () {
+          }).catch(function (e) {
             stopKernelDownloadPoll();
             kernelDownloadBusy.value = '';
+            api.toast.err('下载请求失败' + (e && e.message ? '：' + e.message : '（超时或网络错误）'));
           });
         }).catch(function () { });
       }
@@ -1347,6 +1348,7 @@
       '          <span class="tv-kernel-badge">{{ kernelCurrentBadge() }}</span>' +
       '          <template v-if="kernelState.upgradeFailed">（{{ kernelState.lastApplyError || \'未知原因\' }}）</template>' +
       '        </div></div>' +
+      '        <div class="tv-browser-debug-row" v-if="kernelState.lastDownload"><div class="tv-browser-debug-msg">最近一次下载：{{ kernelState.lastDownload }}</div></div>' +
       '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelActiveLabel() }}' +
       '          <template v-if="kernelState.restartRequired">（需重启应用生效）</template><template v-else>（已生效）</template>' +
       '        </div></div>' +
