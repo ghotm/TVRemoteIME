@@ -323,6 +323,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
             String url = params.get("url");
             if (url != null && !url.trim().isEmpty()) {
                 JSONObject p = pluginStore.installFromManifestUrl(url.trim());
+                QuickJsRuntimeHost.getInstance(context).invalidatePlugin(p.optString("id", ""));
                 JSONObject out = messageJson("ok", "插件已安装");
                 out.put("plugin", p);
                 return out.toString();
@@ -332,6 +333,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 return errorJson("请选择插件 zip 文件或填写单插件清单 URL").toString();
             }
             JSONObject p = pluginStore.installFromZip(new File(filePath));
+            QuickJsRuntimeHost.getInstance(context).invalidatePlugin(p.optString("id", ""));
             JSONObject out = messageJson("ok", "插件已安装");
             out.put("plugin", p);
             return out.toString();
