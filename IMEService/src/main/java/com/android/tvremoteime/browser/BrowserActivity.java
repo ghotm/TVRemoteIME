@@ -1005,6 +1005,17 @@ public class BrowserActivity extends Activity {
         selectQuality(idx);
     }
 
+    private void seekFromHud(final int delta) {
+        invokeCapability("seek", "[" + delta + "]");
+        if (root != null) {
+            root.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (hudOpen) refreshVideoHud();
+                }
+            }, 120);
+        }
+    }
+
     private void refreshVideoHud() {
         if (webView == null || hudProgress == null) return;
         String js = "(function(){try{var st=(window.__tvPageAgent&&window.__tvPageAgent.getVideoState)?window.__tvPageAgent.getVideoState():'';if(st){var o=JSON.parse(st);return JSON.stringify({t:o.currentTime||0,d:o.duration||0,p:!!o.paused});}var vs=document.querySelectorAll('video');var b=null,a=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();var ar=(r.width||0)*(r.height||0);if(ar>a){a=ar;b=vs[i];}}if(!b)return '';return JSON.stringify({t:b.currentTime||0,d:b.duration||0,p:!!b.paused});}catch(e){return '';}})()";
@@ -2591,10 +2602,10 @@ public class BrowserActivity extends Activity {
                 resetOverlayAutoHide();
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_LEFT:
-                        cycleQuality(-1);
+                        seekFromHud(-10);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_RIGHT:
-                        cycleQuality(1);
+                        seekFromHud(10);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_UP:
                         openEpisodeSheet();
