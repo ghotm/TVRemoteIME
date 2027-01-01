@@ -752,6 +752,9 @@
           } else {
             api.toast.err('内核安装失败：' + msgOf(d, '未知错误'));
           }
+        }).catch(function (e) {
+          kernelLocalBusy.value = false;
+          api.toast.err('上传安装失败' + (e && e.message ? '：' + e.message : '（超时或网络错误）'));
         });
       }
       function restartApp() {

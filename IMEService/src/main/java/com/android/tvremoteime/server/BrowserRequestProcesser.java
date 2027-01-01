@@ -208,7 +208,14 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     try {
                         String filePath = files != null ? files.get("file") : null;
                         if (filePath == null || filePath.trim().isEmpty()) {
+                            DebugLogStore.getInstance().add("browser", "kernel", "install", "install-failed", "install-failed",
+                                    "上传安装失败：未收到上传文件" + (params.get("name") == null ? "" : "（" + params.get("name") + "）"), "", "");
                             return jsonResponse(errorJson("请选择内核 APK 文件").toString());
+                        }
+                        String upName = params.get("name");
+                        if (upName != null && !upName.trim().isEmpty()) {
+                            DebugLogStore.getInstance().add("browser", "kernel", "install", "install-upload", "",
+                                    "收到上传文件：" + upName.trim() + "（" + new File(filePath.trim()).length() / 1024 / 1024 + "MB）", "", "");
                         }
                         JSONObject item = WebViewKernel.installFromFile(context, new File(filePath.trim()), params.get("name"));
                         out.put("code", "ok");

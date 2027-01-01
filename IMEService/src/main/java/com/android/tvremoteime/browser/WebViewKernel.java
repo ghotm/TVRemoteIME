@@ -201,6 +201,24 @@ public final class WebViewKernel {
      * com.amazon.webview.chromium / com.android.chrome）且与当前设备 ABI 匹配的 APK。
      */
     public static JSONObject installFromFile(Context context, File apkFile, String displayName) throws IOException {
+        String label = apkFile == null ? "(null)" : apkFile.getName();
+        long size = apkFile == null ? 0 : apkFile.length();
+        logKernel("install-start", "", "开始安装内核 APK：" + label + "（" + (size / 1024 / 1024) + "MB）");
+        try {
+            JSONObject o = installFromFileInternal(context, apkFile, displayName);
+            logKernel("install-ok", "", "内核 APK 校验并安装成功：" + o.optString("package") + " " + o.optString("version") + "（id=" + o.optString("id") + "）");
+            return o;
+        } catch (IOException e) {
+            logKernel("install-failed", "install-failed", "内核 APK 安装失败：" + label + "：" + e.getMessage());
+            throw e;
+        } catch (Throwable t) {
+            String msg = shortError(t);
+            logKernel("install-failed", "install-failed", "内核 APK 安装失败：" + label + "：" + msg);
+            throw new IOException("内核安装失败：" + msg);
+        }
+    }
+
+    private static JSONObject installFromFileInternal(Context context, File apkFile, String displayName) throws IOException {
         if (apkFile == null || !apkFile.exists()) throw new IOException("内核 APK 文件不存在");
         if (apkFile.length() <= 0) throw new IOException("内核 APK 为空");
         if (apkFile.length() > MAX_APK_BYTES) throw new IOException("内核 APK 过大");
@@ -247,7 +265,6 @@ public final class WebViewKernel {
             o.put("installed", true);
             o.put("active", id.equals(prefs(app).getString(KEY_APPROVED, "")));
         } catch (Exception ignored) { }
-        logKernel("install-ok", "", "内核 APK 校验并安装成功：" + pkg + " " + ver + "（id=" + id + "）");
         return o;
     }
 
