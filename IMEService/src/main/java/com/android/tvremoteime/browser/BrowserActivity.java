@@ -897,6 +897,7 @@ public class BrowserActivity extends Activity {
         applyHudQualityFocusUi();
         if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId, "hud");
         maybePullPlayerData();
+        pullHudQualitiesNow();
         rebuildHudQualities();
         refreshVideoHud();
         setPlayerOverlayVisibility();
@@ -956,6 +957,14 @@ public class BrowserActivity extends Activity {
             qualitiesPullEpoch = pageEpoch;
             pullList("qualities");
         }
+    }
+
+    /** 每次打开 HUD 都主动向插件拉取当前页面清晰度，返回后刷新清晰度行。 */
+    private void pullHudQualitiesNow() {
+        if (TextUtils.isEmpty(currentPluginId) || qjsHost == null) return;
+        if (!qjsHost.hasCapability(currentPluginId, "qualities")) return;
+        qualitiesPullEpoch = pageEpoch;
+        pullList("qualities");
     }
 
     private void rebuildHudQualities() {
