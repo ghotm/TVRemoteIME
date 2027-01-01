@@ -153,7 +153,7 @@ public final class CatalogManager {
                                 JSONObject r = new JSONObject(payloadJson == null ? "{}" : payloadJson);
                                 JSONArray items = r.optJSONArray("items");
                                 if (items == null) throw new IllegalArgumentException("invalid-result");
-                                if (items.length() > 500) throw new IllegalArgumentException("too-many-items");
+                                if (items.length() > 2000) throw new IllegalArgumentException("too-many-items");
                                 JSONArray clean = validateItems(items);
                                 out.put("code", "ok");
                                 out.put("pluginId", pluginId);
@@ -189,7 +189,7 @@ public final class CatalogManager {
                 JSONObject r = new JSONObject(payloadJson == null ? "{}" : payloadJson);
                 JSONArray items = r.optJSONArray("items");
                 if (items == null) throw new IllegalArgumentException("invalid-result");
-                if (items.length() > 500) throw new IllegalArgumentException("too-many-items");
+                if (items.length() > 2000) throw new IllegalArgumentException("too-many-items");
                 JSONArray clean = validateItems(items);
                 long now = System.currentTimeMillis();
                 JSONObject cache = new JSONObject();

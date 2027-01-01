@@ -80,7 +80,7 @@ public class BrowserActivity extends Activity {
     private static final int REQ_DRAWER_DIVIDER = 0x334EA8E0;
 
     private static final int KERNEL_API_VERSION = 1;
-    private static final int MAX_EPISODES = 200;
+    private static final int MAX_EPISODES = 500;
     private static final int MAX_QUALITIES = 50;
     private static final int MAX_EPISODE_NAME = 64;
     private static final int MAX_EPISODE_URL = 2048;
@@ -201,6 +201,7 @@ public class BrowserActivity extends Activity {
         }
     };
     private static final long OVERLAY_AUTO_HIDE_MS = 10000;
+    private static final String SPOOF_CHROME_VERSION = "131.0.0.0";
     private static final String HUD_HINT_NORMAL = "←→ 快退/快进 · OK 播放/暂停 · ↑ 选集 · ↓ 清晰度/收起";
     private static final String HUD_HINT_QUALITY = "清晰度选择：←→ 切换 · OK/↓ 返回 · ↑ 选集";
     private final Runnable overlayAutoHideRunnable = new Runnable() {
@@ -1295,8 +1296,19 @@ public class BrowserActivity extends Activity {
         if ("pc".equals(uaMode)) {
             ws.setUserAgentString(buildPcUserAgent(WebSettings.getDefaultUserAgent(this)));
         } else {
-            // 移动版使用系统 WebView 默认 UA：B 站等站点下发移动页，旧内核下移动页播放器可正常播放
-            ws.setUserAgentString("");
+            // 移动版保留系统默认 UA 形态（B 站等站点据此下发移动页），仅提升 Chrome 版本号，
+            // 避免爱奇艺等站点按 UA 版本渲染“浏览器版本太低”拦截页
+            ws.setUserAgentString(boostChromeVersion(WebSettings.getDefaultUserAgent(this)));
+        }
+    }
+
+    /** 将 UA 中的 Chrome 版本号替换为较新版本，其余保持不变（移动形态、机型信息均保留）。 */
+    private static String boostChromeVersion(String ua) {
+        if (ua == null || ua.isEmpty()) return "";
+        try {
+            return ua.replaceAll("Chrome/[0-9][0-9.]*", "Chrome/" + SPOOF_CHROME_VERSION);
+        } catch (Exception e) {
+            return ua;
         }
     }
 
@@ -1308,7 +1320,7 @@ public class BrowserActivity extends Activity {
                 if (m.find()) ver = m.group(1);
             }
         } catch (Exception ignored) { }
-        if (ver.isEmpty()) ver = "83.0.4103.120";
+        if (ver.isEmpty()) ver = SPOOF_CHROME_VERSION;
         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36";
     }
 
@@ -1316,7 +1328,7 @@ public class BrowserActivity extends Activity {
         if ("pc".equals(uaMode)) return buildPcUserAgent(WebSettings.getDefaultUserAgent(this));
         String d = "";
         try { d = WebSettings.getDefaultUserAgent(this); } catch (Exception ignored) { }
-        return d == null ? "" : d;
+        return boostChromeVersion(d);
     }
 
     private void createWebView() {
