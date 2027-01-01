@@ -61,6 +61,11 @@ public final class WebViewKernel {
     };
     private static final String KEY_DOWNLOAD_SOURCE = "download_source";
     private static final String KEY_INDEX_SOURCE = "index_source";
+    /** 每个下载源 host 的历史速度记录前缀（字节/秒），用于优先选快源。 */
+    private static final String KEY_SPEED_PREFIX = "speed_";
+    /** 慢速检测窗口：连续 15 秒的平均速度低于阈值则切换下一源（最后一个源除外）。 */
+    private static final long SLOW_WINDOW_MS = 15000;
+    private static final long SLOW_MIN_BPS = 128L * 1024;
 
     private static final Object LOCK = new Object();
     private static volatile boolean applying;
@@ -70,6 +75,9 @@ public final class WebViewKernel {
     private static volatile boolean sDlActive = false;
     private static volatile long sDlRead = 0;
     private static volatile long sDlTotal = 0;
+    // 当前下载的内核 id 与展示名（刷新调试页后仍能恢复进度）
+    private static volatile String sDlId = "";
+    private static volatile String sDlLabel = "";
     // 最近一次下载结果（成功/失败 + 说明），供调试页展示
     private static volatile String sLastDownload = "";
 
@@ -241,8 +249,14 @@ public final class WebViewKernel {
         return o;
     }
 
-    /** 从 URL 下载内核 APK 并安装（后台线程调用）。直连失败时按内置加速源依次重试。 */
-    public static JSONObject downloadAndInstall(Context context, String url, String name) throws IOException {
+    /**
+     * 从 URL 下载内核 APK 并安装（后台线程调用）。直连失败时按内置加速源依次重试；
+     * 多个源中优先选历史上速度快的源，慢源自动切换下一源（最后一个源除外）。
+     *
+     * @param id   内核条目 id（目录行标识，用于刷新页面后恢复进度展示，可为空）
+     * @param name 展示名称
+     */
+    public static JSONObject downloadAndInstall(Context context, String id, String url, String name) throws IOException {
         String u = url == null ? "" : url.trim();
         if (!(u.startsWith("https://") || u.startsWith("http://"))) throw new IOException("仅支持 http/https 内核地址");
         if (sDlActive) throw new IOException("已有内核正在下载，请等待完成后再试");
@@ -250,15 +264,19 @@ public final class WebViewKernel {
         java.util.List<String> candidates = buildCandidates(app, u, KEY_DOWNLOAD_SOURCE);
         logKernel("download-start", "", "开始下载内核：" + (name == null ? u : name) + "，候选源 " + candidates.size() + " 个");
         sDlActive = true;
+        sDlId = id == null ? "" : id.trim();
+        sDlLabel = name == null || name.trim().isEmpty() ? u : name.trim();
         sDlRead = 0;
         sDlTotal = 0;
         long startAt = System.currentTimeMillis();
         try {
             StringBuilder errors = new StringBuilder();
-            for (String cand : candidates) {
+            for (int ci = 0; ci < candidates.size(); ci++) {
+                String cand = candidates.get(ci);
+                boolean lastAttempt = ci == candidates.size() - 1;
                 long t0 = System.currentTimeMillis();
                 try {
-                    JSONObject installed = downloadOnce(app, cand, name);
+                    JSONObject installed = downloadOnce(app, cand, name, lastAttempt);
                     long cost = System.currentTimeMillis() - t0;
                     prefs(app).edit().putString(KEY_DOWNLOAD_SOURCE, cand).apply();
                     try {
@@ -289,12 +307,17 @@ public final class WebViewKernel {
             throw new IOException(failMsg);
         } finally {
             sDlActive = false;
+            sDlId = "";
+            sDlLabel = "";
             sDlRead = 0;
             sDlTotal = 0;
         }
     }
 
-    /** 候选下载地址：上次成功的源 → 原始直连地址 → 各内置加速源。 */
+    /**
+     * 候选下载地址：上次成功的源 → 原始直连地址 → 各内置加速源；
+     * 再按各源历史速度降序稳定排序（有速度记录的快源排前，无记录的保持原相对顺序）。
+     */
     private static java.util.List<String> buildCandidates(Context app, String url, String prefKey) {
         java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
         String saved = prefs(app).getString(prefKey, "");
@@ -302,14 +325,38 @@ public final class WebViewKernel {
         set.add(url);
         if (url.equals(INDEX_URL)) set.add(INDEX_URL_CDN);
         for (String p : MIRROR_PREFIXES) set.add(p + url);
-        return new ArrayList<>(set);
+        java.util.List<String> list = new ArrayList<>(set);
+        final java.util.HashMap<String, Long> speeds = new java.util.HashMap<>();
+        for (String c : list) speeds.put(c, speedOf(app, c));
+        // Collections.sort 稳定排序：速度未知（<=0）的源保持原相对顺序排在有记录的源之后
+        java.util.Collections.sort(list, new java.util.Comparator<String>() {
+            @Override public int compare(String a, String b) {
+                long sa = speeds.containsKey(a) ? speeds.get(a) : -1;
+                long sb = speeds.containsKey(b) ? speeds.get(b) : -1;
+                boolean ka = sa > 0, kb = sb > 0;
+                if (ka && kb) return sa > sb ? -1 : (sa < sb ? 1 : 0);
+                if (ka != kb) return ka ? -1 : 1;
+                return 0;
+            }
+        });
+        return list;
+    }
+
+    /** 记录某源 host 的历史下载速度（字节/秒），供下次优先选快源。 */
+    private static void recordSpeed(Context app, String url, long bps) {
+        if (bps <= 0) return;
+        try { prefs(app).edit().putLong(KEY_SPEED_PREFIX + hostOf(url), bps).apply(); } catch (Throwable ignored) { }
+    }
+
+    private static long speedOf(Context app, String url) {
+        try { return prefs(app).getLong(KEY_SPEED_PREFIX + hostOf(url), -1); } catch (Throwable t) { return -1; }
     }
 
     private static String hostOf(String url) {
         try { return new URL(url).getHost(); } catch (Exception e) { return "source"; }
     }
 
-    private static JSONObject downloadOnce(Context app, String u, String name) throws IOException {
+    private static JSONObject downloadOnce(Context app, String u, String name, boolean lastAttempt) throws IOException {
         File dir = kernelsDir(app);
         File tmp = new File(dir, "download_" + System.currentTimeMillis() + ".tmp");
         InputStream in = null;
@@ -330,6 +377,9 @@ public final class WebViewKernel {
             byte[] buf = new byte[64 * 1024];
             long total = 0;
             int n;
+            long startedAt = System.currentTimeMillis();
+            long windowStart = startedAt;
+            long windowBytes = 0;
             java.io.ByteArrayOutputStream head = new java.io.ByteArrayOutputStream();
             while ((n = in.read(buf)) > 0) {
                 if (head.size() < 4) {
@@ -344,11 +394,26 @@ public final class WebViewKernel {
                     }
                 }
                 total += n;
+                windowBytes += n;
                 sDlRead = total;
                 if (total > MAX_APK_BYTES) throw new IOException("内核 APK 过大（>" + (MAX_APK_BYTES / 1024 / 1024) + "MB）");
                 out.write(buf, 0, n);
+                long now = System.currentTimeMillis();
+                // 非最后一个源时：15 秒窗口平均速度过低就中断换下一源；最后一个源坚持下完
+                if (!lastAttempt && now - windowStart >= SLOW_WINDOW_MS) {
+                    long bps = windowBytes * 1000 / Math.max(1, now - windowStart);
+                    if (bps < SLOW_MIN_BPS) {
+                        recordSpeed(app, u, bps);
+                        throw new IOException("下载速度过慢（" + (bps / 1024) + "KB/s），切换下一源");
+                    }
+                    windowStart = now;
+                    windowBytes = 0;
+                }
             }
             if (total < 1024) throw new IOException("下载内容过小（" + total + " 字节）");
+            // 成功：记录该源速度，下次优先选快源
+            long cost = System.currentTimeMillis() - startedAt;
+            if (cost > 0) recordSpeed(app, u, total * 1000 / cost);
             out.flush();
             out.close();
             out = null;
@@ -561,6 +626,8 @@ public final class WebViewKernel {
             out.put("sdkInt", Build.VERSION.SDK_INT);
             out.put("is64Bit", Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0);
             out.put("downloading", sDlActive);
+            out.put("downloadingId", sDlId == null ? "" : sDlId);
+            out.put("downloadingLabel", sDlLabel == null ? "" : sDlLabel);
             out.put("downloadRead", sDlRead);
             out.put("downloadTotal", sDlTotal);
             out.put("lastDownload", sLastDownload);

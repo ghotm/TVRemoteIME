@@ -224,7 +224,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     try {
                         String url = params.get("url");
                         if (url == null || url.trim().isEmpty()) return jsonResponse(errorJson("缺少内核下载地址").toString());
-                        JSONObject item = WebViewKernel.downloadAndInstall(context, url.trim(), params.get("name"));
+                        JSONObject item = WebViewKernel.downloadAndInstall(context, params.get("id"), url.trim(), params.get("name"));
                         out.put("code", "ok");
                         out.put("msg", "内核已下载并安装");
                         out.put("item", item);

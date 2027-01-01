@@ -77,7 +77,7 @@ getRequestProcessers.add(new DemoRequestProcesser());
 | GET | `/browser/webview/kernel` | 外部内核状态（已选/已生效/已装列表） |
 | GET | `/browser/webview/kernel/catalog` | 拉取官方内核索引（按架构过滤） |
 | POST | `/browser/webview/kernel/installLocal` | 上传本地内核 APK 安装 |
-| POST | `/browser/webview/kernel/download` | 从 URL 下载内核 APK 并安装 |
+| POST | `/browser/webview/kernel/download` | 从 URL 下载内核 APK 并安装（参数 `url`、`name`、`id`；多源按历史速度优先，慢源自动切换下一源） |
 | POST | `/browser/webview/kernel/activate` | 选择某内核（重启后生效） |
 | POST | `/browser/webview/kernel/clear` | 恢复系统 WebView |
 | POST | `/browser/webview/restart` | 重启应用使内核生效 |

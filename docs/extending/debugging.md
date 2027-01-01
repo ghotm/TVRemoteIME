@@ -21,7 +21,7 @@
   - 「强制结束 WebView」：关闭当前页面；
 - WebView 渲染进程崩溃记录（`pluginId=browser`、`mode=webview`、`event=render-process-gone`）与手动重建记录（`event=rebuild`）；
 - DRM/Widevine 能力检测；
-- 内核管理：内核探测（Android 版本/架构/当前 WebView/候选包）、「内核管理」卡片（下载或上传 arm32 WebView 内核 APK、选择、重启应用生效；启动加载事件 `kernel-applied` / `kernel-apply-error` / `kernel-missing`）。
+- 内核管理：内核探测（Android 版本/架构/当前 WebView/候选包）、「内核管理」卡片（下载或上传 arm32 WebView 内核 APK、选择、重启应用生效；多源按历史速度优先选快源，慢源自动切换下一源；刷新页面后恢复显示当前下载项与进度；启动加载事件 `kernel-applied` / `kernel-apply-error` / `kernel-missing`）。
 
 ## 2. 日志
 

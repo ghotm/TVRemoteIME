@@ -115,6 +115,8 @@
       var kernelDownloadTotal = ref(0);
       var kernelRestartBusy = ref(false);
       var kernelDownloadTimer = null;
+      // 刷新页面后恢复下载轮询的标记：结束时用 lastDownload 提示一次
+      var kernelDownloadResumed = false;
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -499,7 +501,17 @@
       }
       function loadKernel() {
         api.get(api.urls.browserWebviewKernel, null, { timeout: 15000, silent: true }).then(function (d) {
-          if (d && isOk(d) && d.kernel) kernelState.value = d.kernel;
+          if (d && isOk(d) && d.kernel) {
+            kernelState.value = d.kernel;
+            // 刷新页面后恢复正在进行的下载展示与轮询
+            if (d.kernel.downloading && !kernelDownloadBusy.value) {
+              kernelDownloadBusy.value = d.kernel.downloadingId || d.kernel.downloadingLabel || 'downloading';
+              kernelDownloadRead.value = d.kernel.downloadRead || 0;
+              kernelDownloadTotal.value = d.kernel.downloadTotal || 0;
+              kernelDownloadResumed = true;
+              startKernelDownloadPoll();
+            }
+          }
         });
       }
       function loadKernelCatalog() {
@@ -594,12 +606,12 @@
         if (b >= 1024 * 1024) return (b / 1024 / 1024).toFixed(1) + 'MB';
         return Math.round(b / 1024) + 'KB';
       }
-      function kernelDownloadText(c) {
-        if (kernelDownloadBusy.value !== c.id) return '下载并安装';
+      function kernelDownloadText() {
         var read = kernelDownloadRead.value || 0;
         var total = kernelDownloadTotal.value || 0;
-        if (total > 0) return '下载中 ' + Math.floor(read * 100 / total) + '%（' + fmtKernelSize(read) + '/' + fmtKernelSize(total) + '）';
-        return '下载中 ' + fmtKernelSize(read);
+        if (total > 0) return Math.floor(read * 100 / total) + '%（' + fmtKernelSize(read) + '/' + fmtKernelSize(total) + '）';
+        if (read > 0) return '已下载 ' + fmtKernelSize(read);
+        return '连接中…';
       }
       function stopKernelDownloadPoll() {
         if (kernelDownloadTimer) { clearInterval(kernelDownloadTimer); kernelDownloadTimer = null; }
@@ -612,6 +624,17 @@
               kernelState.value = d.kernel;
               kernelDownloadRead.value = d.kernel.downloadRead || 0;
               kernelDownloadTotal.value = d.kernel.downloadTotal || 0;
+              if (!d.kernel.downloading) {
+                // 下载已结束：正常路径由下载请求返回后提示，这里只在刷新恢复场景提示
+                stopKernelDownloadPoll();
+                kernelDownloadBusy.value = '';
+                if (kernelDownloadResumed) {
+                  kernelDownloadResumed = false;
+                  var last = d.kernel.lastDownload || '';
+                  if (/^失败/.test(last)) api.toast.err('内核下载结束：' + last);
+                  else api.toast.ok('内核下载结束：' + (last || '已安装'));
+                }
+              }
             }
           }).catch(function () { });
         }, 800);
@@ -624,7 +647,7 @@
           kernelDownloadRead.value = 0;
           kernelDownloadTotal.value = 0;
           startKernelDownloadPoll();
-          api.post(api.urls.browserWebviewKernelDownload, { url: item.url, name: (item.name || '') + ' ' + (item.version || '') }, { timeout: 600000 }).then(function (d) {
+          api.post(api.urls.browserWebviewKernelDownload, { url: item.url, name: (item.name || '') + ' ' + (item.version || ''), id: item.id || '' }, { timeout: 600000 }).then(function (d) {
             stopKernelDownloadPoll();
             kernelDownloadBusy.value = '';
             if (!d) return;
@@ -1372,6 +1395,7 @@
       '          <span class="tv-kernel-badge">{{ kernelCurrentBadge() }}</span>' +
       '          <template v-if="kernelState.upgradeFailed">（{{ kernelState.lastApplyError || \'未知原因\' }}）</template>' +
       '        </div></div>' +
+      '        <div class="tv-browser-debug-row" v-if="kernelState.downloading"><div class="tv-browser-debug-msg"><b>正在下载：</b>{{ kernelState.downloadingLabel || \'-\' }} · {{ kernelDownloadText() }}</div></div>' +
       '        <div class="tv-browser-debug-row" v-if="kernelState.lastDownload"><div class="tv-browser-debug-msg">最近一次下载：{{ kernelState.lastDownload }}</div></div>' +
       '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelActiveLabel() }}' +
       '          <template v-if="kernelState.restartRequired">（需重启应用生效）</template><template v-else>（已生效）</template>' +
@@ -1402,7 +1426,7 @@
       '        <div class="tv-browser-debug-row" v-for="c in kernelCatalog" :key="c.id">' +
       '          <div class="tv-browser-debug-meta">{{ c.name }} · {{ c.package }} {{ c.version }} · {{ c.arch }} · min API {{ c.minApi }}</div>' +
       '          <div class="tv-row tv-row-gap">' +
-      '            <el-button size="small" :loading="kernelDownloadBusy === c.id" :disabled="!!kernelDownloadBusy && kernelDownloadBusy !== c.id" @click="downloadKernel(c)">{{ kernelDownloadText(c) }}</el-button>' +
+      '            <el-button size="small" :loading="kernelDownloadBusy === c.id" :disabled="!!kernelDownloadBusy && kernelDownloadBusy !== c.id" @click="downloadKernel(c)">下载并安装</el-button>' +
       '          </div>' +
       '        </div>' +
       '      </div>' +
