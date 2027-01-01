@@ -154,6 +154,8 @@ public class BrowserActivity extends Activity {
     private TextView hudDuration;
     private ProgressBar hudProgress;
     private LinearLayout hudQualityRow;
+    private TextView hudHint;
+    private boolean hudQualityFocused = false;
     private LinearLayout episodeSheet;
     private TextView episodeSheetTitle;
     private TextView episodeSheetMeta;
@@ -194,6 +196,8 @@ public class BrowserActivity extends Activity {
         }
     };
     private static final long OVERLAY_AUTO_HIDE_MS = 10000;
+    private static final String HUD_HINT_NORMAL = "←→ 快退/快进 · OK 播放/暂停 · ↑ 选集 · ↓ 清晰度/收起";
+    private static final String HUD_HINT_QUALITY = "清晰度选择：←→ 切换 · OK/↓ 返回 · ↑ 选集";
     private final Runnable overlayAutoHideRunnable = new Runnable() {
         @Override public void run() {
             if (episodeSheetOpen) closeEpisodeSheet();
@@ -785,8 +789,8 @@ public class BrowserActivity extends Activity {
         qLp.setMargins(0, dp(8), 0, 0);
         playerHud.addView(qualityScroll, qLp);
 
-        TextView hudHint = new TextView(this);
-        hudHint.setText("←→ 清晰度 · OK 播放/暂停 · ↑ 选集 · ↓ 收起");
+        hudHint = new TextView(this);
+        hudHint.setText(HUD_HINT_NORMAL);
         hudHint.setTextColor(REQ_DRAWER_SUB);
         hudHint.setTextSize(12);
         hudHint.setPadding(0, dp(8), 0, 0);
@@ -865,6 +869,7 @@ public class BrowserActivity extends Activity {
 
     private void closePlayerOverlays() {
         hudOpen = false;
+        hudQualityFocused = false;
         episodeSheetOpen = false;
         if (root != null) {
             root.removeCallbacks(hudRefreshRunnable);
@@ -883,6 +888,8 @@ public class BrowserActivity extends Activity {
         if (drawerOpen) closeDrawer();
         episodeSheetOpen = false;
         hudOpen = true;
+        hudQualityFocused = false;
+        applyHudQualityFocusUi();
         if (qjsHost != null && !TextUtils.isEmpty(currentPluginId)) qjsHost.requestVideoPicker(currentPluginId, "hud");
         maybePullPlayerData();
         rebuildHudQualities();
@@ -897,6 +904,8 @@ public class BrowserActivity extends Activity {
 
     private void closeHud() {
         hudOpen = false;
+        hudQualityFocused = false;
+        applyHudQualityFocusUi();
         if (root != null) {
             root.removeCallbacks(hudRefreshRunnable);
             root.removeCallbacks(overlayAutoHideRunnable);
@@ -976,13 +985,7 @@ public class BrowserActivity extends Activity {
                 hudQualityRow.addView(chip, lp);
             }
         }
-        if (hudQualityText != null) {
-            if (currentQualityIndex >= 0 && currentQualityIndex < qualities.size()) {
-                hudQualityText.setText("清晰度：" + qualities.get(currentQualityIndex));
-            } else {
-                hudQualityText.setText(qualities.isEmpty() ? "清晰度：--" : "清晰度：未识别");
-            }
-        }
+        applyHudQualityFocusUi();
         if (hudTitle != null) {
             hudTitle.setText(TextUtils.isEmpty(currentName) ? (TextUtils.isEmpty(currentUrl) ? "正在播放" : currentUrl) : currentName);
         }
@@ -1003,6 +1006,22 @@ public class BrowserActivity extends Activity {
         int idx = currentQualityIndex < 0 ? 0 : currentQualityIndex;
         idx = (idx + delta + qualities.size()) % qualities.size();
         selectQuality(idx);
+    }
+
+    private void applyHudQualityFocusUi() {
+        if (hudHint != null) {
+            hudHint.setText(hudQualityFocused ? HUD_HINT_QUALITY : HUD_HINT_NORMAL);
+        }
+        if (hudQualityText != null) {
+            if (currentQualityIndex >= 0 && currentQualityIndex < qualities.size()) {
+                hudQualityText.setText((hudQualityFocused ? "清晰度（选择中）：" : "清晰度：") + qualities.get(currentQualityIndex));
+            } else {
+                hudQualityText.setText(hudQualityFocused ? "清晰度（无）" : (qualities.isEmpty() ? "清晰度：--" : "清晰度：未识别"));
+            }
+        }
+        if (hudQualityRow != null) {
+            hudQualityRow.setAlpha(hudQualityFocused ? 1f : 0.85f);
+        }
     }
 
     private void seekFromHud(final int delta) {
@@ -1183,8 +1202,8 @@ public class BrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
-        // 使用系统 WebView 默认 UA，避免站点按 UA 下发新版本 API 导致旧内核播放器初始化失败
-        ws.setUserAgentString("");
+        // 桌面 UA：避免 B 站等站点跳转到移动页（移动页播放器 DOM 与清晰度控件不同）
+        ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -2600,6 +2619,36 @@ public class BrowserActivity extends Activity {
                 }
             } else if (hudOpen) {
                 resetOverlayAutoHide();
+                if (hudQualityFocused) {
+                    switch (keyCode) {
+                        case KeyEvent.KEYCODE_DPAD_LEFT:
+                            cycleQuality(-1);
+                            return true;
+                        case KeyEvent.KEYCODE_DPAD_RIGHT:
+                            cycleQuality(1);
+                            return true;
+                        case KeyEvent.KEYCODE_DPAD_CENTER:
+                        case KeyEvent.KEYCODE_ENTER:
+                            if (event.getRepeatCount() == 0) {
+                                hudQualityFocused = false;
+                                applyHudQualityFocusUi();
+                            }
+                            return true;
+                        case KeyEvent.KEYCODE_DPAD_DOWN:
+                            hudQualityFocused = false;
+                            applyHudQualityFocusUi();
+                            return true;
+                        case KeyEvent.KEYCODE_DPAD_UP:
+                            hudQualityFocused = false;
+                            applyHudQualityFocusUi();
+                            openEpisodeSheet();
+                            return true;
+                        case KeyEvent.KEYCODE_BACK:
+                            hudQualityFocused = false;
+                            applyHudQualityFocusUi();
+                            return true;
+                    }
+                }
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_LEFT:
                         seekFromHud(-10);
@@ -2611,7 +2660,12 @@ public class BrowserActivity extends Activity {
                         openEpisodeSheet();
                         return true;
                     case KeyEvent.KEYCODE_DPAD_DOWN:
-                        closeHud();
+                        if (!qualities.isEmpty()) {
+                            hudQualityFocused = true;
+                            applyHudQualityFocusUi();
+                        } else {
+                            closeHud();
+                        }
                         return true;
                     case KeyEvent.KEYCODE_BACK:
                         closeHud();
