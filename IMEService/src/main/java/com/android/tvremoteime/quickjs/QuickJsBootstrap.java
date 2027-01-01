@@ -80,6 +80,7 @@ function makeCtx(env){
     wait:function(sel,timeoutMs){ return hc('dom.wait',{selector:sel,timeoutMs:timeoutMs}).then(unwrap); }
   };
   ctx.video=function(){ return hc('video.get',{}).then(function(s){ return makeVideoCtl(unwrap(s), envMode); }); };
+  ctx.player={ qualities:function(){ return hc('player.qualities',{}).then(unwrap); }, setQuality:function(qn){ return hc('player.setQuality',{qn:Number(qn)||0}).then(unwrap); } };
   ctx.navigate=function(url){ return hc('navigate',{url:String(url||'')}).then(unwrap); };
   ctx.episodes={ set:function(list){ return hc('episodes.set',{list:list}).then(unwrap); } };
   ctx.qualities={ set:function(list,currentIndex){ return hc('qualities.set',{list:list,currentIndex:currentIndex}).then(unwrap); } };

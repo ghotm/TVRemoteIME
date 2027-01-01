@@ -58,6 +58,15 @@ const els = await ctx.dom.queryAll('.episode-item');
 
 选择器必须为字符串，长度 ≤256，不允许引号、反斜杠、换行等字符。句柄可跨调用传递；页面刷新后悬空句柄会尝试按原 selector 重解析。
 
+## ctx.player
+
+仅在页面暴露 `window.player`（例如 B 站移动版 H5 播放器）时可用，用来读取和切换播放器清晰度：
+
+```js
+const data = await ctx.player.qualities(); // { items: [{ name, qn }], currentIndex }
+if (data) await ctx.player.setQuality(data.items[0].qn);
+```
+
 ## ctx.video()
 
 用于控制当前页面主 `<video>`。
@@ -133,7 +142,7 @@ await ctx.log('loaded', ctx.env.pageUrl);
 ## 限制
 
 - 插件全局没有 `window/document/fetch/localStorage`;
-- `ctx.dom`、`ctx.video`、`ctx.navigate`、`ctx.episodes.set`、`ctx.qualities.set` 仅在当前页面 host 命中插件声明域时可用；
+- `ctx.dom`、`ctx.video`、`ctx.player`、`ctx.navigate`、`ctx.episodes.set`、`ctx.qualities.set` 仅在当前页面 host 命中插件声明域时可用；
 - 无页面或非当前插件页面时调用会 reject `page-not-ready`;
 - 页面在声明域外时调用会 reject `out-of-scope`;
 - 插件之间不共享 global；
