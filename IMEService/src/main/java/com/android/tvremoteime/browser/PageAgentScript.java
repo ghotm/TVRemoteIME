@@ -42,6 +42,9 @@ function attach(v){if(!v||v.__tvEvHooked)return;v.__tvEvHooked=true;var names=['
 function defaultPlay(){var v=findVideo();if(!v)return false;try{MANUAL_PAUSE=false;var p=v.play();if(p&&p.catch)p.catch(function(){});return true;}catch(e){return false;}}
 function defaultPause(){var v=findVideo();if(!v)return false;try{MANUAL_PAUSE=true;v.pause();return true;}catch(e){return false;}}
 function defaultToggle(){var v=findVideo();if(!v)return false;try{return v.paused?defaultPlay():defaultPause();}catch(e){return false;}}
+var BG_RESUME=false;
+function onBackground(){try{var v=findVideo();if(v&&!v.paused&&!v.ended){BG_RESUME=true;MANUAL_PAUSE=true;v.pause();return true;}}catch(e){}return false;}
+function onForeground(){try{if(BG_RESUME){BG_RESUME=false;MANUAL_PAUSE=false;var v=findVideo();if(v&&v.paused&&!v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}return true;}}catch(e){}return false;}
 function defaultSeek(d){var v=findVideo();if(!v)return false;try{var n=Number(d);if(!isFinite(n))return false;var t=(isFinite(v.currentTime)?v.currentTime:0)+n;if(t<0)t=0;if(isFinite(v.duration)&&v.duration>0&&t>v.duration)t=v.duration;v.currentTime=t;return true;}catch(e){return false;}}
 function clickPlayBtn(){try{var sel='.bpx-player-ctrl-play,.txp_btn_play,.kui-play-icon-0,.vjs-big-play-button,.vjs-play-control,.txp-btn-play,.prism-play-btn,[aria-label=播放],[aria-label=暂停],[title=播放],[title=暂停]';var els=document.querySelectorAll(sel);for(var i=0;i<els.length;i++){var el=els[i];if(!visible(el))continue;var h=((el.className||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||''));if(/fullscreen|全屏|next|下一|prev|上一/i.test(h))continue;el.click();return true;}}catch(e){}return false;}
 function clickNextByText(){try{var sel='button,a,[role=button],div,span,li';var re1=/下一集|下集|next\\s*episode/i;var re2=/下一期|下一回|下一集|下集/i;var re3=/^\\s*next\\s*$/i;var bad=/下一页|next\\s*page/i;var els=document.querySelectorAll(sel);for(var i=0;i<els.length;i++){var el=els[i];var t=(el.innerText||el.textContent||'').trim();if(!t||t.length>20)continue;if(bad.test(t))continue;if(re1.test(t)||re2.test(t)||re3.test(t)){if(visible(el)&&!el.disabled){el.click();return true;}}}}catch(e){}return false;}
@@ -192,6 +195,8 @@ window.__tvPageAgent={
   setVideo:function(v){try{videoOverride=(v===undefined?null:v);}catch(e){videoOverride=null;}},
   getVideoState:function(){try{return JSON.stringify(videoState(findVideo()));}catch(e){return '';}},
   currentVideo:function(){try{return findVideo()||null;}catch(e){return null;}},
+  onBackground:function(){try{return onBackground();}catch(e){return false;}},
+  onForeground:function(){try{return onForeground();}catch(e){return false;}},
   call:function(callId,op,argsJson){
     var args={};try{args=JSON.parse(argsJson||'{}')||{};}catch(e){}
     op=String(op||'');

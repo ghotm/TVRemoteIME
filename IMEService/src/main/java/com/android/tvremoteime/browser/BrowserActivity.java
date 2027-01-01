@@ -3124,6 +3124,9 @@ public class BrowserActivity extends Activity {
         } catch (Exception ignored) { }
         if (webView != null) {
             try {
+                webView.evaluateJavascript("window.__tvPageAgent&&window.__tvPageAgent.onBackground&&window.__tvPageAgent.onBackground()", null);
+            } catch (Exception ignored) { }
+            try {
                 webView.onPause();
             } catch (Exception ignored) { }
         }
@@ -3135,6 +3138,9 @@ public class BrowserActivity extends Activity {
         if (webView != null) {
             try {
                 webView.onResume();
+            } catch (Exception ignored) { }
+            try {
+                webView.evaluateJavascript("window.__tvPageAgent&&window.__tvPageAgent.onForeground&&window.__tvPageAgent.onForeground()", null);
             } catch (Exception ignored) { }
         }
     }
