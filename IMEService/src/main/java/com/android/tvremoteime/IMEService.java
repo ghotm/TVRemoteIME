@@ -90,6 +90,9 @@ public class IMEService extends InputMethodService implements View.OnClickListen
 		//android.os.Debug.waitForDebugger();
 		Environment.initToastHandler();
 
+		// 冷启动时在首次创建 WebView 之前应用已批准的外部 WebView 内核（失败自动回退系统 WebView）
+		try { com.android.tvremoteime.browser.WebViewKernel.applyOnStartup(this); } catch (Throwable ignored) { }
+
 		RemoteServerFileManager.resetBaseDir(this);
 		startRemoteServer();
 		DLNAUtils.startDLNAService(this.getApplicationContext());

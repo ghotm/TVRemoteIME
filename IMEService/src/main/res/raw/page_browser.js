@@ -101,6 +101,17 @@
       var kernelProbeBusy = ref(false);
       var kernelProbeText = ref('');
       var kernelProbeError = ref('');
+      var kernelState = ref(null);
+      var kernelCatalog = ref([]);
+      var kernelCatalogBusy = ref(false);
+      var kernelCatalogError = ref('');
+      var kernelBusyId = ref('');
+      var kernelLocalFile = ref(null);
+      var kernelLocalFileName = ref('');
+      var kernelLocalInput = ref(null);
+      var kernelLocalBusy = ref(false);
+      var kernelDownloadBusy = ref('');
+      var kernelRestartBusy = ref(false);
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -483,11 +494,122 @@
           kernelProbeError.value = '检测请求失败，请确认电视端服务正常';
         });
       }
+      function loadKernel() {
+        api.get(api.urls.browserWebviewKernel, null, { timeout: 15000, silent: true }).then(function (d) {
+          if (d && isOk(d) && d.kernel) kernelState.value = d.kernel;
+        });
+      }
+      function loadKernelCatalog() {
+        kernelCatalogBusy.value = true;
+        kernelCatalogError.value = '';
+        api.get(api.urls.browserWebviewKernelCatalog, null, { timeout: 30000, silent: true }).then(function (d) {
+          kernelCatalogBusy.value = false;
+          if (!d || !isOk(d)) {
+            kernelCatalogError.value = '获取内核列表失败：' + msgOf(d, '未知错误');
+            return;
+          }
+          kernelCatalog.value = d.items || [];
+          if (d.kernel) kernelState.value = d.kernel;
+        }).catch(function () {
+          kernelCatalogBusy.value = false;
+          kernelCatalogError.value = '获取内核列表失败，请确认电视端服务正常';
+        });
+      }
+      function activateKernel(id) {
+        if (!id) return;
+        confirmBox('确定选择该内核吗？选择后需要重启应用才会生效。', '选择内核').then(function () {
+          kernelBusyId.value = id;
+          api.post(api.urls.browserWebviewKernelActivate, { id: id }, { timeout: 30000 }).then(function (d) {
+            kernelBusyId.value = '';
+            if (!d) return;
+            if (isOk(d)) {
+              if (d.kernel) kernelState.value = d.kernel;
+              api.toast.ok('已选中内核，请点击“重启应用”使其生效');
+            } else {
+              api.toast.err('选择失败：' + msgOf(d, '未知错误'));
+            }
+          });
+        }).catch(function () { });
+      }
+      function clearKernel() {
+        confirmBox('确定恢复使用系统 WebView 吗？重启应用后生效。', '恢复系统内核').then(function () {
+          api.post(api.urls.browserWebviewKernelClear, {}, { timeout: 15000 }).then(function (d) {
+            if (!d) return;
+            if (isOk(d)) {
+              if (d.kernel) kernelState.value = d.kernel;
+              api.toast.ok(d.msg || '已恢复系统 WebView');
+            } else {
+              api.toast.err('操作失败：' + msgOf(d, '未知错误'));
+            }
+          });
+        }).catch(function () { });
+      }
+      function downloadKernel(item) {
+        if (!item || !item.url) return;
+        confirmBox('确定下载并安装内核 ' + (item.name || '') + ' ' + (item.version || '') + ' 吗？文件较大，请保持电视联网。', '下载内核').then(function () {
+          kernelDownloadBusy.value = item.id || item.version;
+          api.post(api.urls.browserWebviewKernelDownload, { url: item.url, name: (item.name || '') + ' ' + (item.version || '') }, { timeout: 600000 }).then(function (d) {
+            kernelDownloadBusy.value = '';
+            if (!d) return;
+            if (isOk(d)) {
+              if (d.kernel) kernelState.value = d.kernel;
+              api.toast.ok(d.msg || '内核已下载并安装');
+            } else {
+              api.toast.err('下载失败：' + msgOf(d, '未知错误'));
+            }
+          });
+        }).catch(function () { });
+      }
+      function pickKernelFile() {
+        if (kernelLocalInput.value) {
+          kernelLocalInput.value.value = '';
+          kernelLocalInput.value.click();
+        }
+      }
+      function onKernelFileChange(ev) {
+        var f = (ev && ev.target && ev.target.files && ev.target.files[0]) || null;
+        if (!f) return;
+        kernelLocalFile.value = f;
+        kernelLocalFileName.value = f.name || 'kernel.apk';
+      }
+      function uploadKernel() {
+        if (!kernelLocalFile.value) {
+          api.toast.warn('请先选择内核 APK 文件');
+          return;
+        }
+        var fd = new FormData();
+        fd.append('file', kernelLocalFile.value, kernelLocalFile.value.name || 'kernel.apk');
+        kernelLocalBusy.value = true;
+        api.postForm(api.urls.browserWebviewKernelInstallLocal, fd, { timeout: 300000 }).then(function (d) {
+          kernelLocalBusy.value = false;
+          if (!d) return;
+          if (isOk(d)) {
+            if (d.kernel) kernelState.value = d.kernel;
+            api.toast.ok(d.msg || '内核已安装');
+            kernelLocalFile.value = null;
+            kernelLocalFileName.value = '';
+            if (kernelLocalInput.value) kernelLocalInput.value.value = '';
+          } else {
+            api.toast.err('内核安装失败：' + msgOf(d, '未知错误'));
+          }
+        });
+      }
+      function restartApp() {
+        confirmBox('确定重启应用吗？重启后新的 WebView 内核生效（重启期间电视端网页视频会中断）。', '重启应用').then(function () {
+          kernelRestartBusy.value = true;
+          api.post(api.urls.browserWebviewRestart, {}, { timeout: 15000 }).then(function (d) {
+            kernelRestartBusy.value = false;
+            if (!d) return;
+            if (isOk(d)) api.toast.ok(d.msg || '应用正在重启');
+            else api.toast.err('重启失败：' + msgOf(d, '未知错误'));
+          });
+        }).catch(function () { });
+      }
       function switchView(v) {
         view.value = v;
         if (debugTimer) { clearInterval(debugTimer); debugTimer = null; }
         if (v === 'plugins') loadPlugins();
-        else if (v === 'debug') { loadDebug(); debugTimer = setInterval(function () { if (view.value === 'debug') loadDebug(); }, 3000); }
+        else if (v === 'debug') { loadDebug(); loadKernel(); debugTimer = setInterval(function () { if (view.value === 'debug') loadDebug(); }, 3000); }
         else loadMenu();
       }
 
@@ -882,7 +1004,12 @@
         debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug, fmtLogTime: fmtLogTime,
         forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView, rebuildBusy: rebuildBusy, rebuildWebView: rebuildWebView,
         drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm,
-        kernelProbeBusy: kernelProbeBusy, kernelProbeText: kernelProbeText, kernelProbeError: kernelProbeError, probeKernel: probeKernel
+        kernelProbeBusy: kernelProbeBusy, kernelProbeText: kernelProbeText, kernelProbeError: kernelProbeError, probeKernel: probeKernel,
+        kernelState: kernelState, kernelCatalog: kernelCatalog, kernelCatalogBusy: kernelCatalogBusy, kernelCatalogError: kernelCatalogError,
+        loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
+        kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
+        kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
+        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy
       };
     },
     template:
@@ -1130,6 +1257,47 @@
       '      <div class="tv-row tv-row-gap tv-mt">' +
       '        <el-button size="large" type="primary" :loading="rebuildBusy" @click="rebuildWebView"><tv-icon name="Refresh" :size="18"/> 重建 WebView</el-button>' +
       '        <el-button size="large" type="danger" :loading="forceStopBusy" @click="forceStopWebView"><tv-icon name="Delete" :size="18"/> 强制结束 WebView</el-button>' +
+      '      </div>' +
+      '    </tv-card>' +
+      '    <tv-card title="内核管理" icon="Monitor">' +
+      '      <p class="tv-hint-text">下载或上传新版 WebView 内核 APK，选中后重启应用即可在应用内使用新内核（仅影响本应用，不改系统）。未选择时使用系统 WebView。</p>' +
+      '      <div class="tv-browser-debug-list tv-mt" v-if="kernelState">' +
+      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ \'当前运行内核：\' + (kernelState.systemPackage || (kernelState.upgradeProcessing ? \'系统内核（外部内核准备中，替换完成后可显示）\' : \'-\')) + \' \' + (kernelState.systemVersion || \'\') }}' +
+      '          <template v-if="kernelState.upgradeCompleted">（已加载外部内核 {{ kernelState.upgradePackage }} {{ kernelState.upgradeVersion }}）</template>' +
+      '          <template v-else-if="kernelState.upgradeFailed">（外部内核加载失败：{{ kernelState.lastApplyError || \'未知原因\' }}，已回退系统内核）</template>' +
+      '        </div></div>' +
+      '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelState.approvedPackage || kernelState.approvedId }} {{ kernelState.approvedVersion || \'\' }}' +
+      '          <template v-if="kernelState.restartRequired">（需重启应用生效）</template><template v-else>（已生效）</template>' +
+      '        </div></div>' +
+      '      </div>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" type="danger" :loading="kernelRestartBusy" @click="restartApp"><tv-icon name="Refresh" :size="18"/> 重启应用</el-button>' +
+      '        <el-button size="large" @click="loadKernelCatalog" :loading="kernelCatalogBusy">获取可用内核列表</el-button>' +
+      '        <el-button size="large" plain @click="clearKernel">恢复系统内核</el-button>' +
+      '      </div>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" @click="pickKernelFile">选择本地 APK</el-button>' +
+      '        <span class="tv-hint-text">{{ kernelLocalFileName || \'未选择文件\' }}</span>' +
+      '        <el-button size="large" type="primary" :loading="kernelLocalBusy" :disabled="!kernelLocalFile" @click="uploadKernel">上传并安装</el-button>' +
+      '        <input ref="kernelLocalInput" type="file" accept=".apk,application/vnd.android.package-archive" class="tv-hidden-input" @change="onKernelFileChange">' +
+      '      </div>' +
+      '      <div v-if="kernelCatalogError" class="tv-browser-group-error">{{ kernelCatalogError }}</div>' +
+      '      <div v-if="kernelState && kernelState.installed && kernelState.installed.length" class="tv-browser-debug-list tv-mt">' +
+      '        <div class="tv-browser-debug-row" v-for="k in kernelState.installed" :key="k.id">' +
+      '          <div class="tv-browser-debug-meta">{{ k.name }} · {{ k.package || \'-\' }} {{ k.version || \'\' }} · {{ k.arch || \'\' }}' +
+      '            <template v-if="k.active">【已生效】</template><template v-else-if="k.approved">【已选，待重启】</template></div>' +
+      '          <div class="tv-row tv-row-gap">' +
+      '            <el-button size="small" type="primary" :loading="kernelBusyId === k.id" :disabled="k.approved && k.active" @click="activateKernel(k.id)">选择此内核</el-button>' +
+      '          </div>' +
+      '        </div>' +
+      '      </div>' +
+      '      <div v-if="kernelCatalog && kernelCatalog.length" class="tv-browser-debug-list tv-mt">' +
+      '        <div class="tv-browser-debug-row" v-for="c in kernelCatalog" :key="c.id">' +
+      '          <div class="tv-browser-debug-meta">{{ c.name }} · {{ c.package }} {{ c.version }} · {{ c.arch }} · min API {{ c.minApi }}</div>' +
+      '          <div class="tv-row tv-row-gap">' +
+      '            <el-button size="small" :loading="kernelDownloadBusy === c.id" @click="downloadKernel(c)">下载并安装</el-button>' +
+      '          </div>' +
+      '        </div>' +
       '      </div>' +
       '    </tv-card>' +
       '    <tv-card title="内核探测" icon="Monitor">' +

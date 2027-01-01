@@ -651,6 +651,8 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 首次创建 WebView（含 CookieManager）之前应用已批准的外部内核；缓存路径下同步完成
+        try { WebViewKernel.applyOnStartup(this); } catch (Throwable ignored) { }
         activeActivity = new WeakReference<>(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);

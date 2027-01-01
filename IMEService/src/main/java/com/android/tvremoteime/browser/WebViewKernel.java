@@ -1,0 +1,549 @@
+package com.android.tvremoteime.browser;
+
+import android.app.ActivityManager;
+import android.app.Application;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.webkit.WebView;
+
+import com.android.tvremoteime.http.HttpFetcher;
+import com.norman.webviewup.lib.WebViewUpgrade;
+import com.norman.webviewup.lib.source.UpgradeFileSource;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 应用内 WebView 内核管理：
+ * - 维护用户下载/选择的内核 APK（私有目录 kernels/）；
+ * - 列表来自内置索引 + 用户本地安装；
+ * - 冷启动时在首次创建 WebView 之前调用 {@link #applyOnStartup(Context)} 替换 provider；
+ * - 提供重启应用入口，使切换内核生效。
+ */
+public final class WebViewKernel {
+    private static final String TAG = "WebViewKernel";
+    private static final String PREF = "webview_kernel";
+    private static final String KEY_ACTIVE = "active_id";
+    private static final String KEY_ACTIVE_PKG = "active_pkg";
+    private static final String KEY_ACTIVE_VER = "active_ver";
+    private static final String KEY_APPROVED = "approved_id";
+    private static final String KEY_APPROVED_PKG = "approved_pkg";
+    private static final String KEY_APPROVED_VER = "approved_ver";
+    private static final String INDEX_URL =
+            "https://raw.githubusercontent.com/JonaNorman/WebViewPackage/main/webview_packages.json";
+    private static final String CACHE_INDEX = "kernel_index.json";
+    private static final long MAX_APK_BYTES = 250L * 1024 * 1024;
+
+    private static final Object LOCK = new Object();
+    private static volatile boolean applying;
+    private static String lastApplyMessage = "";
+    private static String lastApplyError = "";
+
+    private WebViewKernel() { }
+
+    public static File kernelsDir(Context context) {
+        File dir = new File(context.getApplicationContext().getFilesDir(), "kernels");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE);
+    }
+
+    // ------------------------------------------------------------ 冷启动应用内核
+
+    /**
+     * 在进程首次创建 WebView 前调用。读取“已批准”的内核并尝试替换 provider。
+     * 失败只记录错误并保留系统内核，不抛异常。成功时把该内核记为 active。
+     */
+    public static void applyOnStartup(Context context) {
+        synchronized (LOCK) {
+            if (applying) return;
+            applying = true;
+            try {
+                Context app = context.getApplicationContext();
+                SharedPreferences sp = prefs(app);
+                String id = sp.getString(KEY_APPROVED, "");
+                if (id == null || id.isEmpty()) {
+                    lastApplyMessage = "未选择外部内核，使用系统 WebView";
+                    return;
+                }
+                File apk = new File(kernelsDir(app), id + ".apk");
+                if (!apk.exists()) {
+                    lastApplyError = "内核文件不存在：" + id;
+                    lastApplyMessage = "内核文件不存在，已回退系统 WebView";
+                    sp.edit().remove(KEY_APPROVED).remove(KEY_APPROVED_PKG).remove(KEY_APPROVED_VER).apply();
+                    logStartup(app, "kernel-missing", lastApplyError, id);
+                    return;
+                }
+                final String fid = id;
+                final String pkg = sp.getString(KEY_APPROVED_PKG, "");
+                final String ver = sp.getString(KEY_APPROVED_VER, "");
+                try {
+                    WebViewUpgrade.addUpgradeCallback(new com.norman.webviewup.lib.UpgradeCallback() {
+                        @Override public void onUpgradeProcess(float percent) { }
+                        @Override public void onUpgradeComplete() {
+                            Context a = app;
+                            prefs(a).edit()
+                                    .putString(KEY_ACTIVE, fid)
+                                    .putString(KEY_ACTIVE_PKG, pkg)
+                                    .putString(KEY_ACTIVE_VER, ver)
+                                    .apply();
+                            lastApplyMessage = "已加载外部内核：" + pkg + " " + ver;
+                            lastApplyError = "";
+                            logStartup(a, "kernel-applied", lastApplyMessage, fid);
+                        }
+                        @Override public void onUpgradeError(Throwable throwable) {
+                            lastApplyError = throwable == null ? "未知原因" : shortError(throwable);
+                            lastApplyMessage = "外部内核加载失败，已回退系统 WebView";
+                            logStartup(app, "kernel-apply-error", lastApplyError, fid);
+                        }
+                    });
+                    WebViewUpgrade.upgrade(new UpgradeFileSource(app, apk));
+                    if (WebViewUpgrade.isCompleted()) {
+                        // 已缓存内核在主线程调用时同步完成，回调已执行
+                    } else if (WebViewUpgrade.isFailed()) {
+                        lastApplyError = shortError(WebViewUpgrade.getUpgradeError());
+                        lastApplyMessage = "外部内核加载失败，已回退系统 WebView";
+                    } else {
+                        lastApplyMessage = "外部内核正在准备（首次复制较大文件），本进程若先创建 WebView 将回退系统内核";
+                    }
+                } catch (Throwable t) {
+                    lastApplyError = shortError(t);
+                    lastApplyMessage = "外部内核加载失败，已回退系统 WebView";
+                    Log.w(TAG, "applyOnStartup throwable", t);
+                    logStartup(app, "kernel-apply-error", lastApplyError, id);
+                }
+            } finally {
+                applying = false;
+            }
+        }
+    }
+
+    private static void logStartup(Context app, String event, String message, String id) {
+        try {
+            DebugLogStore.getInstance().add("browser", "kernel", "startup", event, "",
+                    message + (id == null || id.isEmpty() ? "" : "（" + id + "）"), "", "");
+        } catch (Throwable ignored) { }
+    }
+
+    private static String shortError(Throwable t) {
+        String msg = t.getMessage();
+        String cls = t.getClass().getSimpleName();
+        return msg == null || msg.isEmpty() ? cls : cls + ": " + msg;
+    }
+
+    public static String getLastApplyMessage() { return lastApplyMessage; }
+    public static String getLastApplyError() { return lastApplyError; }
+
+    // ------------------------------------------------------------ 内核 APK 安装/校验
+
+    /**
+     * 校验并安装一个本地内核 APK 到 kernels 目录，返回内核条目 JSON。
+     * 只接受包名为 WebView 提供者形态（com.android.webview / com.google.android.webview /
+     * com.amazon.webview.chromium / com.android.chrome）且与当前设备 ABI 匹配的 APK。
+     */
+    public static JSONObject installFromFile(Context context, File apkFile, String displayName) throws IOException {
+        if (apkFile == null || !apkFile.exists()) throw new IOException("内核 APK 文件不存在");
+        if (apkFile.length() <= 0) throw new IOException("内核 APK 为空");
+        if (apkFile.length() > MAX_APK_BYTES) throw new IOException("内核 APK 过大");
+        Context app = context.getApplicationContext();
+        PackageInfo pi;
+        try {
+            pi = app.getPackageManager().getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+        } catch (Throwable t) {
+            pi = null;
+        }
+        if (pi == null) throw new IOException("无法解析 APK（可能已损坏或 Android 版本过低不支持该 APK）");
+        String pkg = pi.packageName == null ? "" : pi.packageName;
+        String ver = pi.versionName == null ? "" : pi.versionName;
+        if (!isWebViewProviderPackage(pkg)) {
+            throw new IOException("不是 WebView 内核包：" + pkg + "（需 com.android.webview / com.google.android.webview / com.android.chrome 等）");
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            int minSdk = pi.applicationInfo == null ? 0 : pi.applicationInfo.minSdkVersion;
+            if (minSdk > Build.VERSION.SDK_INT) {
+                throw new IOException("该内核要求 Android API " + minSdk + "，当前设备为 API " + Build.VERSION.SDK_INT);
+            }
+        }
+        String id = safeId(pkg + "_" + ver);
+        File dir = kernelsDir(app);
+        File target = new File(dir, id + ".apk");
+        File tmp = new File(dir, id + ".apk.tmp");
+        copyFile(apkFile, tmp);
+        if (target.exists()) target.delete();
+        if (!tmp.renameTo(target)) {
+            tmp.delete();
+            throw new IOException("保存内核 APK 失败");
+        }
+        JSONObject o = new JSONObject();
+        try {
+            o.put("id", id);
+            o.put("name", (displayName == null || displayName.isEmpty()) ? pkg : displayName);
+            o.put("package", pkg);
+            o.put("version", ver);
+            o.put("minApi", Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && pi.applicationInfo != null ? pi.applicationInfo.minSdkVersion : 0);
+            o.put("arch", archOf());
+            o.put("size", target.length());
+            o.put("path", target.getAbsolutePath());
+            o.put("source", "local");
+            o.put("installed", true);
+            o.put("active", id.equals(prefs(app).getString(KEY_APPROVED, "")));
+        } catch (Exception ignored) { }
+        return o;
+    }
+
+    /** 从 URL 下载内核 APK 并安装（后台线程调用）。 */
+    public static JSONObject downloadAndInstall(Context context, String url, String name) throws IOException {
+        String u = url == null ? "" : url.trim();
+        if (!(u.startsWith("https://") || u.startsWith("http://"))) throw new IOException("仅支持 http/https 内核地址");
+        Context app = context.getApplicationContext();
+        File dir = kernelsDir(app);
+        File tmp = new File(dir, "download_" + System.currentTimeMillis() + ".tmp");
+        InputStream in = null;
+        FileOutputStream out = null;
+        try {
+            URL urlObj = new URL(u);
+            HttpURLConnection conn = (HttpURLConnection) urlObj.openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TVRemoteIME");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("下载失败：HTTP " + code);
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_APK_BYTES) throw new IOException("内核 APK 过大（>" + (MAX_APK_BYTES / 1024 / 1024) + "MB）");
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            conn.disconnect();
+            JSONObject installed = installFromFile(app, tmp, name);
+            try { installed.put("source", "download"); installed.put("url", u); } catch (Exception ignored) { }
+            return installed;
+        } catch (IOException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IOException("下载内核失败：" + shortError(t));
+        } finally {
+            try { if (out != null) out.close(); } catch (Exception ignored) { }
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    // ------------------------------------------------------------ 选择/激活/回退
+
+    /** 将某个已安装内核设为下次启动启用（写入 approved）。 */
+    public static boolean activate(Context context, String id) throws IOException {
+        Context app = context.getApplicationContext();
+        File apk = new File(kernelsDir(app), safeId(id) + ".apk");
+        if (!apk.exists()) throw new IOException("内核不存在：" + id);
+        PackageInfo pi = null;
+        try { pi = app.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0); } catch (Throwable ignored) { }
+        if (pi == null) throw new IOException("内核 APK 无法解析");
+        String pkg = pi.packageName == null ? "" : pi.packageName;
+        String ver = pi.versionName == null ? "" : pi.versionName;
+        if (!isWebViewProviderPackage(pkg)) throw new IOException("不是 WebView 内核包：" + pkg);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && pi.applicationInfo != null
+                && pi.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) {
+            throw new IOException("该内核要求 Android API " + pi.applicationInfo.minSdkVersion + "，当前设备为 API " + Build.VERSION.SDK_INT);
+        }
+        prefs(app).edit()
+                .putString(KEY_APPROVED, safeId(id))
+                .putString(KEY_APPROVED_PKG, pkg)
+                .putString(KEY_APPROVED_VER, ver)
+                .apply();
+        return true;
+    }
+
+    /** 清除外部内核设置，下次启动使用系统 WebView。 */
+    public static void clearActive(Context context) {
+        prefs(context.getApplicationContext()).edit()
+                .remove(KEY_APPROVED).remove(KEY_APPROVED_PKG).remove(KEY_APPROVED_VER)
+                .remove(KEY_ACTIVE).remove(KEY_ACTIVE_PKG).remove(KEY_ACTIVE_VER)
+                .apply();
+    }
+
+    public static void deleteKernel(Context context, String id) {
+        Context app = context.getApplicationContext();
+        String sid = safeId(id);
+        File apk = new File(kernelsDir(app), sid + ".apk");
+        if (apk.exists()) apk.delete();
+        if (sid.equals(prefs(app).getString(KEY_APPROVED, ""))) clearActive(app);
+    }
+
+    // ------------------------------------------------------------ 索引列表
+
+    /** 读取内置/远程内核索引并筛出当前设备可用条目。 */
+    public static JSONArray listCatalog(Context context) throws IOException {
+        Context app = context.getApplicationContext();
+        File cache = new File(app.getCacheDir(), CACHE_INDEX);
+        String text = null;
+        try {
+            if (cache.exists()) text = readText(cache);
+        } catch (Exception ignored) { }
+        if (text == null || text.isEmpty()) {
+            try {
+                HttpFetcher.Fetched f = HttpFetcher.fetchBytes(INDEX_URL, null, 10000, 15000, 4L * 1024 * 1024);
+                text = new String(f.data, "UTF-8");
+                try {
+                    FileOutputStream fos = new FileOutputStream(cache);
+                    fos.write(f.data);
+                    fos.close();
+                } catch (Exception ignored) { }
+            } catch (Exception e) {
+                throw new IOException("无法获取内核索引：" + shortError(e));
+            }
+        }
+        JSONObject root;
+        try {
+            root = new JSONObject(text);
+        } catch (Exception e) {
+            throw new IOException("内核索引格式错误：" + shortError(e));
+        }
+        return filterCatalog(root);
+    }
+
+    private static JSONArray filterCatalog(JSONObject root) throws IOException {
+        JSONArray out = new JSONArray();
+        String abi = archOf();
+        int sdk = Build.VERSION.SDK_INT;
+        boolean is64 = Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0;
+        String wantArch = is64 ? "arm64" : "arm32";
+        JSONArray vendors = root.optJSONArray("vendors");
+        if (vendors == null) return out;
+        // 先收纯架构包（体积小），再收 arm32+64 多架构包
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < vendors.length(); i++) {
+                JSONObject v = vendors.optJSONObject(i);
+                if (v == null) continue;
+                String vendor = v.optString("vendor", "");
+                String name = v.optString("name", vendor);
+                String pkg = "";
+                JSONArray pn = v.optJSONArray("package_names");
+                if (pn != null && pn.length() > 0) pkg = pn.optString(0, "");
+                JSONArray pkgs = v.optJSONArray("packages");
+                if (pkgs == null) continue;
+                for (int j = 0; j < pkgs.length(); j++) {
+                    JSONObject p = pkgs.optJSONObject(j);
+                    if (p == null) continue;
+                    String arch = p.optString("arch", "");
+                    boolean multi = arch.indexOf('+') >= 0;
+                    if (pass == 0 ? !wantArch.equals(arch)
+                            : !(multi && archMatches(arch, wantArch))) continue;
+                    int minApi = p.optInt("min_api", 0);
+                    if (minApi > sdk) continue;
+                    String version = p.optString("version", "");
+                    String url = p.optString("url", "");
+                    if (version.isEmpty() || url.isEmpty()) continue;
+                    JSONObject o = new JSONObject();
+                    try {
+                        o.put("id", safeId(pkg + "_" + version));
+                        o.put("name", name);
+                        o.put("vendor", vendor);
+                        o.put("package", pkg);
+                        o.put("version", version);
+                        o.put("minApi", minApi);
+                        o.put("arch", arch);
+                        o.put("url", url);
+                        o.put("source", "remote");
+                    } catch (Exception ignored) { }
+                    out.put(o);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** “arm32+64”这类多架构标记是否包含目标架构。 */
+    private static boolean archMatches(String arch, String want) {
+        String[] parts = arch.split("\\+");
+        for (String t : parts) {
+            if (want.equals(t.trim())) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ 状态
+
+    public static JSONObject state(Context context) {
+        Context app = context.getApplicationContext();
+        JSONObject out = new JSONObject();
+        try {
+            SharedPreferences sp = prefs(app);
+            String approvedId = sp.getString(KEY_APPROVED, "");
+            String activeId = sp.getString(KEY_ACTIVE, "");
+            // 已选外部内核但本次进程尚未完成替换时，不要探测系统 provider：
+            // WebView.getCurrentWebViewPackage 会提前锁定 provider，导致正在准备的替换失败
+            boolean probeSystemSafe = approvedId == null || approvedId.isEmpty()
+                    || WebViewUpgrade.isCompleted() || WebViewUpgrade.isFailed();
+            PackageInfo current = null;
+            if (probeSystemSafe) {
+                try { current = WebView.getCurrentWebViewPackage(); } catch (Throwable ignored) { }
+            }
+            out.put("systemPackage", current == null ? "" : current.packageName);
+            out.put("systemVersion", current == null || current.versionName == null ? "" : current.versionName);
+            String upPkg = "";
+            String upVer = "";
+            try {
+                upPkg = WebViewUpgrade.getUpgradeWebViewPackageName();
+                upVer = WebViewUpgrade.getUpgradeWebViewVersion();
+            } catch (Throwable ignored) { }
+            out.put("upgradePackage", upPkg == null ? "" : upPkg);
+            out.put("upgradeVersion", upVer == null ? "" : upVer);
+            out.put("upgradeCompleted", WebViewUpgrade.isCompleted());
+            out.put("upgradeFailed", WebViewUpgrade.isFailed());
+            out.put("upgradeProcessing", WebViewUpgrade.isProcessing());
+            out.put("approvedId", approvedId == null ? "" : approvedId);
+            out.put("approvedPackage", sp.getString(KEY_APPROVED_PKG, ""));
+            out.put("approvedVersion", sp.getString(KEY_APPROVED_VER, ""));
+            out.put("activeId", activeId == null ? "" : activeId);
+            out.put("activePackage", sp.getString(KEY_ACTIVE_PKG, ""));
+            out.put("activeVersion", sp.getString(KEY_ACTIVE_VER, ""));
+            out.put("lastApplyMessage", lastApplyMessage);
+            out.put("lastApplyError", lastApplyError);
+            out.put("restartRequired", !approvedId.isEmpty() && !approvedId.equals(activeId));
+            out.put("abi", archOf());
+            out.put("sdkInt", Build.VERSION.SDK_INT);
+            out.put("is64Bit", Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0);
+            JSONArray local = new JSONArray();
+            File dir = kernelsDir(app);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    String fn = f.getName();
+                    if (!fn.endsWith(".apk")) continue;
+                    String id = fn.substring(0, fn.length() - 4);
+                    JSONObject item = new JSONObject();
+                    item.put("id", id);
+                    item.put("name", id);
+                    try {
+                        PackageInfo pi = app.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(), 0);
+                        if (pi != null) {
+                            item.put("package", pi.packageName == null ? "" : pi.packageName);
+                            item.put("version", pi.versionName == null ? "" : pi.versionName);
+                            item.put("minApi", Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && pi.applicationInfo != null ? pi.applicationInfo.minSdkVersion : 0);
+                        }
+                    } catch (Throwable ignored) { }
+                    item.put("arch", archOf());
+                    item.put("size", f.length());
+                    item.put("installed", true);
+                    item.put("approved", id.equals(approvedId));
+                    item.put("active", id.equals(activeId));
+                    item.put("path", f.getAbsolutePath());
+                    local.put(item);
+                }
+            }
+            out.put("installed", local);
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    // ------------------------------------------------------------ 重启
+
+    /** 冷启动应用进程，使内核切换生效。 */
+    public static void restartApp(Context context) {
+        Context app = context.getApplicationContext();
+        ActivityManager am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am != null) {
+            try { am.killBackgroundProcesses(app.getPackageName()); } catch (Throwable ignored) { }
+        }
+        Intent intent = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            app.startActivity(intent);
+        }
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                try { System.exit(0); } catch (Throwable ignored) { }
+            }
+        }, 150);
+    }
+
+    // ------------------------------------------------------------ 工具
+
+    public static boolean isWebViewProviderPackage(String pkg) {
+        if (pkg == null) return false;
+        return pkg.equals("com.android.webview")
+                || pkg.equals("com.google.android.webview")
+                || pkg.equals("com.android.chrome")
+                || pkg.equals("com.amazon.webview.chromium");
+    }
+
+    private static String archOf() {
+        boolean is64 = Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0;
+        if (is64) return "arm64";
+        return "arm32";
+    }
+
+    private static String safeId(String raw) {
+        StringBuilder sb = new StringBuilder();
+        if (raw != null) {
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') sb.append(c);
+                else sb.append('_');
+            }
+        }
+        String s = sb.toString();
+        if (s.length() > 120) s = s.substring(0, 120);
+        return s.isEmpty() ? "kernel" : s;
+    }
+
+    private static void copyFile(File from, File to) throws IOException {
+        InputStream in = null;
+        FileOutputStream out = null;
+        try {
+            in = new java.io.FileInputStream(from);
+            out = new FileOutputStream(to);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+            try { if (out != null) out.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static String readText(File f) throws IOException {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), "UTF-8");
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+}

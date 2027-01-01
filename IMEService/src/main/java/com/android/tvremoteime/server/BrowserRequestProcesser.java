@@ -12,6 +12,7 @@ import com.android.tvremoteime.browser.DebugLogStore;
 import com.android.tvremoteime.browser.DrmProbe;
 import com.android.tvremoteime.browser.KernelProbe;
 import com.android.tvremoteime.browser.PluginStore;
+import com.android.tvremoteime.browser.WebViewKernel;
 import com.android.tvremoteime.browser.QuickJsRuntimeHost;
 
 import org.json.JSONArray;
@@ -65,6 +66,8 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/debug/source":
                 case "/browser/settings":
                 case "/browser/resolve":
+                case "/browser/webview/kernel":
+                case "/browser/webview/kernel/catalog":
                     return true;
             }
             return false;
@@ -84,6 +87,12 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
                 case "/browser/webview/kernelProbe":
+                    return true;
+                case "/browser/webview/kernel/installLocal":
+                case "/browser/webview/kernel/download":
+                case "/browser/webview/kernel/activate":
+                case "/browser/webview/kernel/clear":
+                case "/browser/webview/restart":
                     return true;
             }
         }
@@ -129,6 +138,21 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     }
                     case "/browser/debug/source":
                         return jsonResponse(handleDebugSource(params));
+                    case "/browser/webview/kernel": {
+                        JSONObject out = new JSONObject();
+                        out.put("code", "ok");
+                        out.put("msg", "ok");
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    }
+                    case "/browser/webview/kernel/catalog": {
+                        JSONObject out = new JSONObject();
+                        out.put("code", "ok");
+                        out.put("msg", "ok");
+                        out.put("items", WebViewKernel.listCatalog(context));
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    }
                     case "/browser/settings":
                         return jsonResponse(handleGetSettings());
                     default:
@@ -176,6 +200,65 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     out.put("msg", "检测完成");
                     out.put("device", DrmProbe.probeDeviceWidevine());
                     out.put("webview", BrowserActivity.probeWebViewDrm(6000));
+                    return jsonResponse(out.toString());
+                }
+                case "/browser/webview/kernel/installLocal": {
+                    JSONObject out = new JSONObject();
+                    try {
+                        String filePath = files != null ? files.get("file") : null;
+                        if (filePath == null || filePath.trim().isEmpty()) {
+                            return jsonResponse(errorJson("请选择内核 APK 文件").toString());
+                        }
+                        JSONObject item = WebViewKernel.installFromFile(context, new File(filePath.trim()), params.get("name"));
+                        out.put("code", "ok");
+                        out.put("msg", "内核已安装");
+                        out.put("item", item);
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    } catch (Exception e) {
+                        return jsonResponse(errorJson(e.getMessage() == null ? "内核安装失败" : e.getMessage()).toString());
+                    }
+                }
+                case "/browser/webview/kernel/download": {
+                    JSONObject out = new JSONObject();
+                    try {
+                        String url = params.get("url");
+                        if (url == null || url.trim().isEmpty()) return jsonResponse(errorJson("缺少内核下载地址").toString());
+                        JSONObject item = WebViewKernel.downloadAndInstall(context, url.trim(), params.get("name"));
+                        out.put("code", "ok");
+                        out.put("msg", "内核已下载并安装");
+                        out.put("item", item);
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    } catch (Exception e) {
+                        return jsonResponse(errorJson(e.getMessage() == null ? "内核下载失败" : e.getMessage()).toString());
+                    }
+                }
+                case "/browser/webview/kernel/activate": {
+                    JSONObject out = new JSONObject();
+                    try {
+                        String id = params.get("id");
+                        if (id == null || id.trim().isEmpty()) return jsonResponse(errorJson("缺少内核 ID").toString());
+                        WebViewKernel.activate(context, id.trim());
+                        out.put("code", "ok");
+                        out.put("msg", "已选中内核，重启应用后生效");
+                        out.put("kernel", WebViewKernel.state(context));
+                        return jsonResponse(out.toString());
+                    } catch (Exception e) {
+                        return jsonResponse(errorJson(e.getMessage() == null ? "选择内核失败" : e.getMessage()).toString());
+                    }
+                }
+                case "/browser/webview/kernel/clear": {
+                    WebViewKernel.clearActive(context);
+                    JSONObject out = messageJson("ok", "已恢复使用系统 WebView（重启应用后生效）");
+                    out.put("kernel", WebViewKernel.state(context));
+                    return jsonResponse(out.toString());
+                }
+                case "/browser/webview/restart": {
+                    JSONObject out = messageJson("ok", "应用正在重启");
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() { WebViewKernel.restartApp(context); }
+                    }, 300);
                     return jsonResponse(out.toString());
                 }
                 default:

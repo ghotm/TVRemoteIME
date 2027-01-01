@@ -59,6 +59,13 @@
         <service android:name="com.zxt.dlna.dmr.RenderPlayerService" android:exported="false" />
         <service android:name="org.fourthline.cling.android.AndroidUpnpServiceImpl" android:exported="false" />
 
+        <!-- WebViewUpgrade 沙盒渲染进程替身服务（应用内核替换必需） -->
+        <service android:name="com.norman.webviewup.lib.sandbox.stub.StubSandboxedProcessService0" android:exported="false" android:process=":sandboxed_process0" />
+        <service android:name="com.norman.webviewup.lib.sandbox.stub.StubSandboxedProcessService1" android:exported="false" android:process=":sandboxed_process1" />
+        <service android:name="com.norman.webviewup.lib.sandbox.stub.StubSandboxedProcessService2" android:exported="false" android:process=":sandboxed_process2" />
+        <service android:name="com.norman.webviewup.lib.sandbox.stub.StubSandboxedProcessService3" android:exported="false" android:process=":sandboxed_process3" />
+        <service android:name="com.norman.webviewup.lib.sandbox.stub.StubSandboxedProcessService4" android:exported="false" android:process=":sandboxed_process4" />
+
         <!-- 辅助功能服务 - 用于触控板/鼠标控制 -->
         <service
             android:name=".mouse.MouseAccessibilityService"
