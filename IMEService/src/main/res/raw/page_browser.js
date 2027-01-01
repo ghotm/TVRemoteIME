@@ -639,6 +639,26 @@
           }).catch(function () { });
         }, 800);
       }
+      function copyKernelUrl(item) {
+        var url = (item && item.url) || '';
+        if (!url) return;
+        var done = function () { api.toast.ok('下载地址已复制'); };
+        var fallback = function () {
+          var ta = document.createElement('textarea');
+          ta.value = url;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); done(); } catch (e) { api.toast.err('复制失败，请手动复制：' + url); }
+          document.body.removeChild(ta);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(done).catch(fallback);
+        } else {
+          fallback();
+        }
+      }
       function downloadKernel(item) {
         if (!item || !item.url) return;
         if (kernelDownloadBusy.value) return;
@@ -1149,7 +1169,7 @@
         loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
         kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
         kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
-        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy, cancelKernelDownload: cancelKernelDownload,
+        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy, cancelKernelDownload: cancelKernelDownload, copyKernelUrl: copyKernelUrl,
         kernelDownloadText: kernelDownloadText, kernelCurrentName: kernelCurrentName, kernelCurrentBadge: kernelCurrentBadge, kernelActiveLabel: kernelActiveLabel
       };
     },
@@ -1438,8 +1458,10 @@
       '      <div v-if="kernelCatalog && kernelCatalog.length" class="tv-browser-debug-list tv-mt">' +
       '        <div class="tv-browser-debug-row" v-for="c in kernelCatalog" :key="c.id">' +
       '          <div class="tv-browser-debug-meta">{{ c.name }} · {{ c.package }} {{ c.version }} · {{ c.arch }} · min API {{ c.minApi }}</div>' +
+      '          <div class="tv-hint-text tv-kernel-url">{{ c.url }}</div>' +
       '          <div class="tv-row tv-row-gap">' +
       '            <el-button size="small" :loading="kernelDownloadBusy === c.id" :disabled="!!kernelDownloadBusy && kernelDownloadBusy !== c.id" @click="downloadKernel(c)">下载并安装</el-button>' +
+      '            <el-button size="small" @click="copyKernelUrl(c)">复制地址</el-button>' +
       '          </div>' +
       '        </div>' +
       '      </div>' +

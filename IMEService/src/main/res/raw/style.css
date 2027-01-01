@@ -130,6 +130,7 @@ img { max-width: 100%; }
 .tv-row-wrap { flex-wrap: wrap; }
 .tv-mt { margin-top: 14px; }
 .tv-ml { margin-left: 14px; }
+.tv-kernel-url { word-break: break-all; font-size: 13px; color: var(--c-text-3, #8a99a8); margin: 2px 0 4px; }
 .tv-hint-text { font-size: 15px; color: var(--c-text-2); line-height: 1.6; }
 .tv-loading { padding: 26px 10px; text-align: center; font-size: 18px; color: var(--c-text-2); }
 .tv-icon-fallback { display: inline-block; }
