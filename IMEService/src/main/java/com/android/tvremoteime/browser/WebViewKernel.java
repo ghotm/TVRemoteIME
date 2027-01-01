@@ -78,6 +78,8 @@ public final class WebViewKernel {
     // 当前下载的内核 id 与展示名（刷新调试页后仍能恢复进度）
     private static volatile String sDlId = "";
     private static volatile String sDlLabel = "";
+    // 用户请求取消当前下载
+    private static volatile boolean sDlCancelled = false;
     // 最近一次下载结果（成功/失败 + 说明），供调试页展示
     private static volatile String sLastDownload = "";
 
@@ -264,6 +266,7 @@ public final class WebViewKernel {
         java.util.List<String> candidates = buildCandidates(app, u, KEY_DOWNLOAD_SOURCE);
         logKernel("download-start", "", "开始下载内核：" + (name == null ? u : name) + "，候选源 " + candidates.size() + " 个");
         sDlActive = true;
+        sDlCancelled = false;
         sDlId = id == null ? "" : id.trim();
         sDlLabel = name == null || name.trim().isEmpty() ? u : name.trim();
         sDlRead = 0;
@@ -290,11 +293,22 @@ public final class WebViewKernel {
                     recordLastDownload(true, okMsg);
                     return installed;
                 } catch (IOException e) {
+                    // 用户取消：不再尝试下一源，直接结束
+                    if (sDlCancelled) {
+                        logKernel("download-cancelled", "download-cancelled", "用户取消了内核下载");
+                        recordLastDownload(false, "已取消");
+                        throw new IOException("下载已取消");
+                    }
                     String err = hostOf(cand) + ": " + e.getMessage();
                     logKernel("download-source-failed", "download-failed", "下载源失败：" + err + "，尝试下一源");
                     if (errors.length() > 0) errors.append("；");
                     errors.append(err);
                 } catch (Throwable t) {
+                    if (sDlCancelled) {
+                        logKernel("download-cancelled", "download-cancelled", "用户取消了内核下载");
+                        recordLastDownload(false, "已取消");
+                        throw new IOException("下载已取消");
+                    }
                     String err = hostOf(cand) + ": " + shortError(t);
                     logKernel("download-source-failed", "download-failed", "下载源失败：" + err + "，尝试下一源");
                     if (errors.length() > 0) errors.append("；");
@@ -307,11 +321,24 @@ public final class WebViewKernel {
             throw new IOException(failMsg);
         } finally {
             sDlActive = false;
+            sDlCancelled = false;
             sDlId = "";
             sDlLabel = "";
             sDlRead = 0;
             sDlTotal = 0;
         }
+    }
+
+    /**
+     * 请求取消当前正在进行的内核下载。下载线程会在下一次数据块读取时中断并退出（不再换源）。
+     *
+     * @return true 已置取消标志；false 当前没有正在进行的下载
+     */
+    public static boolean cancelDownload() {
+        if (!sDlActive) return false;
+        sDlCancelled = true;
+        logKernel("download-cancel-request", "", "收到取消请求，正在中断内核下载：" + sDlLabel);
+        return true;
     }
 
     /**
@@ -393,6 +420,7 @@ public final class WebViewKernel {
                         }
                     }
                 }
+                if (sDlCancelled) throw new IOException("下载已取消");
                 total += n;
                 windowBytes += n;
                 sDlRead = total;

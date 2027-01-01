@@ -669,6 +669,18 @@
           });
         }).catch(function () { });
       }
+      function cancelKernelDownload() {
+        if (!kernelDownloadBusy.value) return;
+        api.post(api.urls.browserWebviewKernelDownloadCancel, {}, { timeout: 15000 }).then(function (d) {
+          if (d && isOk(d)) {
+            api.toast.ok(d.msg || '已请求取消下载');
+          } else {
+            api.toast.err('取消失败：' + msgOf(d, '未知错误'));
+          }
+        }).catch(function (e) {
+          api.toast.err('取消请求失败' + (e && e.message ? '：' + e.message : ''));
+        });
+      }
       function activateAndRestart(id) {
         if (!id) { api.toast.err('内核 ID 缺失，请手动选择'); return; }
         kernelBusyId.value = id;
@@ -1137,7 +1149,7 @@
         loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
         kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
         kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
-        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy,
+        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy, cancelKernelDownload: cancelKernelDownload,
         kernelDownloadText: kernelDownloadText, kernelCurrentName: kernelCurrentName, kernelCurrentBadge: kernelCurrentBadge, kernelActiveLabel: kernelActiveLabel
       };
     },
@@ -1395,7 +1407,8 @@
       '          <span class="tv-kernel-badge">{{ kernelCurrentBadge() }}</span>' +
       '          <template v-if="kernelState.upgradeFailed">（{{ kernelState.lastApplyError || \'未知原因\' }}）</template>' +
       '        </div></div>' +
-      '        <div class="tv-browser-debug-row" v-if="kernelState.downloading"><div class="tv-browser-debug-msg"><b>正在下载：</b>{{ kernelState.downloadingLabel || \'-\' }} · {{ kernelDownloadText() }}</div></div>' +
+      '        <div class="tv-browser-debug-row" v-if="kernelState.downloading"><div class="tv-browser-debug-msg"><b>正在下载：</b>{{ kernelState.downloadingLabel || \'-\' }} · {{ kernelDownloadText() }}' +
+      '            <el-button size="small" type="danger" plain class="tv-ml" @click="cancelKernelDownload">取消下载</el-button></div></div>' +
       '        <div class="tv-browser-debug-row" v-if="kernelState.lastDownload"><div class="tv-browser-debug-msg">最近一次下载：{{ kernelState.lastDownload }}</div></div>' +
       '        <div class="tv-browser-debug-row" v-if="kernelState.approvedId"><div class="tv-browser-debug-msg">已选内核：{{ kernelActiveLabel() }}' +
       '          <template v-if="kernelState.restartRequired">（需重启应用生效）</template><template v-else>（已生效）</template>' +

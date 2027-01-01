@@ -90,6 +90,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return true;
                 case "/browser/webview/kernel/installLocal":
                 case "/browser/webview/kernel/download":
+                case "/browser/webview/kernel/downloadCancel":
                 case "/browser/webview/kernel/activate":
                 case "/browser/webview/kernel/clear":
                 case "/browser/webview/restart":
@@ -233,6 +234,17 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     } catch (Exception e) {
                         return jsonResponse(errorJson(e.getMessage() == null ? "内核下载失败" : e.getMessage()).toString());
                     }
+                }
+                case "/browser/webview/kernel/downloadCancel": {
+                    JSONObject out = new JSONObject();
+                    if (WebViewKernel.cancelDownload()) {
+                        out.put("code", "ok");
+                        out.put("msg", "已请求取消下载，正在中断");
+                    } else {
+                        return jsonResponse(errorJson("当前没有正在进行的内核下载").toString());
+                    }
+                    out.put("kernel", WebViewKernel.state(context));
+                    return jsonResponse(out.toString());
                 }
                 case "/browser/webview/kernel/activate": {
                     JSONObject out = new JSONObject();
