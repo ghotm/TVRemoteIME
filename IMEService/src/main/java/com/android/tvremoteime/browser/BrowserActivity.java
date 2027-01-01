@@ -1202,8 +1202,8 @@ public class BrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
-        // 桌面 UA：避免 B 站等站点跳转到移动页（移动页播放器 DOM 与清晰度控件不同）
-        ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        // 使用系统 WebView 默认 UA：B 站等站点下发移动页，旧内核下移动页播放器可正常播放
+        ws.setUserAgentString("");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
