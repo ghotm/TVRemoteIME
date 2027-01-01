@@ -66,6 +66,10 @@ public final class WebViewKernel {
     private static volatile boolean applying;
     private static String lastApplyMessage = "";
     private static String lastApplyError = "";
+    // 下载进度（供调试页轮询展示）
+    private static volatile boolean sDlActive = false;
+    private static volatile long sDlRead = 0;
+    private static volatile long sDlTotal = 0;
 
     private WebViewKernel() { }
 
@@ -226,27 +230,37 @@ public final class WebViewKernel {
     public static JSONObject downloadAndInstall(Context context, String url, String name) throws IOException {
         String u = url == null ? "" : url.trim();
         if (!(u.startsWith("https://") || u.startsWith("http://"))) throw new IOException("仅支持 http/https 内核地址");
+        if (sDlActive) throw new IOException("已有内核正在下载，请等待完成后再试");
         Context app = context.getApplicationContext();
         java.util.List<String> candidates = buildCandidates(app, u, KEY_DOWNLOAD_SOURCE);
-        StringBuilder errors = new StringBuilder();
-        for (String cand : candidates) {
-            try {
-                JSONObject installed = downloadOnce(app, cand, name);
-                prefs(app).edit().putString(KEY_DOWNLOAD_SOURCE, cand).apply();
+        sDlActive = true;
+        sDlRead = 0;
+        sDlTotal = 0;
+        try {
+            StringBuilder errors = new StringBuilder();
+            for (String cand : candidates) {
                 try {
-                    installed.put("sourceUrl", cand);
-                    installed.put("viaMirror", !cand.equals(u));
-                } catch (Exception ignored) { }
-                return installed;
-            } catch (IOException e) {
-                if (errors.length() > 0) errors.append("；");
-                errors.append(hostOf(cand)).append(": ").append(e.getMessage());
-            } catch (Throwable t) {
-                if (errors.length() > 0) errors.append("；");
-                errors.append(hostOf(cand)).append(": ").append(shortError(t));
+                    JSONObject installed = downloadOnce(app, cand, name);
+                    prefs(app).edit().putString(KEY_DOWNLOAD_SOURCE, cand).apply();
+                    try {
+                        installed.put("sourceUrl", cand);
+                        installed.put("viaMirror", !cand.equals(u));
+                    } catch (Exception ignored) { }
+                    return installed;
+                } catch (IOException e) {
+                    if (errors.length() > 0) errors.append("；");
+                    errors.append(hostOf(cand)).append(": ").append(e.getMessage());
+                } catch (Throwable t) {
+                    if (errors.length() > 0) errors.append("；");
+                    errors.append(hostOf(cand)).append(": ").append(shortError(t));
+                }
             }
+            throw new IOException("所有下载源均失败（" + errors + "）");
+        } finally {
+            sDlActive = false;
+            sDlRead = 0;
+            sDlTotal = 0;
         }
-        throw new IOException("所有下载源均失败（" + errors + "）");
     }
 
     /** 候选下载地址：上次成功的源 → 原始直连地址 → 各内置加速源。 */
@@ -278,6 +292,8 @@ public final class WebViewKernel {
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) TVRemoteIME");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            sDlRead = 0;
+            sDlTotal = conn.getContentLength() > 0 ? conn.getContentLength() : 0;
             in = conn.getInputStream();
             out = new FileOutputStream(tmp);
             byte[] buf = new byte[64 * 1024];
@@ -297,6 +313,7 @@ public final class WebViewKernel {
                     }
                 }
                 total += n;
+                sDlRead = total;
                 if (total > MAX_APK_BYTES) throw new IOException("内核 APK 过大（>" + (MAX_APK_BYTES / 1024 / 1024) + "MB）");
                 out.write(buf, 0, n);
             }
@@ -507,6 +524,9 @@ public final class WebViewKernel {
             out.put("abi", archOf());
             out.put("sdkInt", Build.VERSION.SDK_INT);
             out.put("is64Bit", Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0);
+            out.put("downloading", sDlActive);
+            out.put("downloadRead", sDlRead);
+            out.put("downloadTotal", sDlTotal);
             JSONArray local = new JSONArray();
             File dir = kernelsDir(app);
             File[] files = dir.listFiles();

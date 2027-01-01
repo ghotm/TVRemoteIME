@@ -111,7 +111,10 @@
       var kernelLocalInput = ref(null);
       var kernelLocalBusy = ref(false);
       var kernelDownloadBusy = ref('');
+      var kernelDownloadRead = ref(0);
+      var kernelDownloadTotal = ref(0);
       var kernelRestartBusy = ref(false);
+      var kernelDownloadTimer = null;
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -544,11 +547,43 @@
           });
         }).catch(function () { });
       }
+      function fmtKernelSize(b) {
+        if (!b || b <= 0) return '';
+        if (b >= 1024 * 1024) return (b / 1024 / 1024).toFixed(1) + 'MB';
+        return Math.round(b / 1024) + 'KB';
+      }
+      function kernelDownloadText(c) {
+        if (kernelDownloadBusy.value !== c.id) return '下载并安装';
+        var read = kernelDownloadRead.value || 0;
+        var total = kernelDownloadTotal.value || 0;
+        if (total > 0) return '下载中 ' + Math.floor(read * 100 / total) + '%（' + fmtKernelSize(read) + '/' + fmtKernelSize(total) + '）';
+        return '下载中 ' + fmtKernelSize(read);
+      }
+      function stopKernelDownloadPoll() {
+        if (kernelDownloadTimer) { clearInterval(kernelDownloadTimer); kernelDownloadTimer = null; }
+      }
+      function startKernelDownloadPoll() {
+        stopKernelDownloadPoll();
+        kernelDownloadTimer = setInterval(function () {
+          api.get(api.urls.browserWebviewKernel, null, { timeout: 10000, silent: true }).then(function (d) {
+            if (d && isOk(d) && d.kernel) {
+              kernelState.value = d.kernel;
+              kernelDownloadRead.value = d.kernel.downloadRead || 0;
+              kernelDownloadTotal.value = d.kernel.downloadTotal || 0;
+            }
+          }).catch(function () { });
+        }, 800);
+      }
       function downloadKernel(item) {
         if (!item || !item.url) return;
+        if (kernelDownloadBusy.value) return;
         confirmBox('确定下载并安装内核 ' + (item.name || '') + ' ' + (item.version || '') + ' 吗？文件较大，请保持电视联网。', '下载内核').then(function () {
           kernelDownloadBusy.value = item.id || item.version;
+          kernelDownloadRead.value = 0;
+          kernelDownloadTotal.value = 0;
+          startKernelDownloadPoll();
           api.post(api.urls.browserWebviewKernelDownload, { url: item.url, name: (item.name || '') + ' ' + (item.version || '') }, { timeout: 600000 }).then(function (d) {
+            stopKernelDownloadPoll();
             kernelDownloadBusy.value = '';
             if (!d) return;
             if (isOk(d)) {
@@ -557,6 +592,9 @@
             } else {
               api.toast.err('下载失败：' + msgOf(d, '未知错误'));
             }
+          }).catch(function () {
+            stopKernelDownloadPoll();
+            kernelDownloadBusy.value = '';
           });
         }).catch(function () { });
       }
@@ -1009,7 +1047,8 @@
         loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
         kernelBusyId: kernelBusyId, kernelDownloadBusy: kernelDownloadBusy, kernelLocalFile: kernelLocalFile, kernelLocalFileName: kernelLocalFileName,
         kernelLocalInput: kernelLocalInput, kernelLocalBusy: kernelLocalBusy, pickKernelFile: pickKernelFile, onKernelFileChange: onKernelFileChange,
-        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy
+        uploadKernel: uploadKernel, restartApp: restartApp, kernelRestartBusy: kernelRestartBusy,
+        kernelDownloadText: kernelDownloadText
       };
     },
     template:
@@ -1295,7 +1334,7 @@
       '        <div class="tv-browser-debug-row" v-for="c in kernelCatalog" :key="c.id">' +
       '          <div class="tv-browser-debug-meta">{{ c.name }} · {{ c.package }} {{ c.version }} · {{ c.arch }} · min API {{ c.minApi }}</div>' +
       '          <div class="tv-row tv-row-gap">' +
-      '            <el-button size="small" :loading="kernelDownloadBusy === c.id" @click="downloadKernel(c)">下载并安装</el-button>' +
+      '            <el-button size="small" :loading="kernelDownloadBusy === c.id" :disabled="!!kernelDownloadBusy && kernelDownloadBusy !== c.id" @click="downloadKernel(c)">{{ kernelDownloadText(c) }}</el-button>' +
       '          </div>' +
       '        </div>' +
       '      </div>' +
