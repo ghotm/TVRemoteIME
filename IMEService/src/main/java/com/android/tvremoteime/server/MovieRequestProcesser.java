@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -61,6 +62,24 @@ public class MovieRequestProcesser implements RequestProcesser {
     private static final String PROXY_RESOURCES_URL =
             "https://gh-proxy.com/https://raw.githubusercontent.com/laoma2053/awesome-zhuiju-free/main/resources/resources.json";
     private static final String RESOURCES_CATEGORY_TVBOX = "tvbox_config";
+
+    /** ziyuanzhan 监测面板在线资源站清单（github pages + raw 备用）。 */
+    private static final String ZIYUANZHAN_URL =
+            "https://mylazily.github.io/ziyuanzhan/data/online.json";
+    private static final String ZIYUANZHAN_RAW_URL =
+            "https://raw.githubusercontent.com/mylazily/ziyuanzhan/main/docs/data/online.json";
+    /** 资源站内容分类中出现这些词时视为成人/违规站点，不并入影视仓。 */
+    private static final String[] ADULT_CATEGORY_KEYWORDS = new String[]{
+            "色", "黄", "av", "成人", "美少女", "麻豆", "杏吧", "番号", "湿", "黑料", "白嫖", "香蕉",
+            "老色", "伦理", "自拍", "偷拍", "乱伦", "强奸", "巨乳", "熟女", "人妻", "制服", "撸",
+            "口交", "调教", "女同", "野战", "写真", "福利", "传媒", "网红", "精品X", "大X子"
+    };
+    /** 用来判断站点包含主流影视内容的关键词。 */
+    private static final String[] MAINSTREAM_CATEGORY_KEYWORDS = new String[]{
+            "电影", "剧", "动漫", "动画", "综艺", "纪录片", "少儿", "儿童", "喜剧", "动作", "科幻",
+            "爱情", "恐怖", "剧情", "战争", "悬疑", "犯罪", "家庭", "历史", "古装", "冒险", "音乐",
+            "运动", "体育", "NBA", "短片"
+    };
 
     private static final int SEARCH_CONCURRENCY_MAX = 8;
     private static final long SEARCH_TIMEOUT_SECONDS = 8;
@@ -1331,6 +1350,9 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
         }
 
+        // ziyuanzhan 在线资源站：分类过滤成人/非主流站点后并入候选（不重复探测）
+        collectZiyuanzhanSources(candidates, probing, snapshot, removedSet0);
+
         // --- ② 锁外并发探测：刷新 status / lastProbeError（现有源状态不再冻结） ---
         if (!probing.isEmpty()) {
             int poolSize = Math.min(probing.size(), 4);
@@ -1579,6 +1601,77 @@ public class MovieRequestProcesser implements RequestProcesser {
             }
         }
         return configs;
+    }
+
+    /** 拉取 ziyuanzhan 在线清单 → 逐站分类检查（成人/非主流过滤）→ 加入候选与探测列表。 */
+    private void collectZiyuanzhanSources(Map<String, JSONObject> candidates, List<JSONObject> probing,
+                                          JSONObject snapshot, Set<String> removedSet0) {
+        String body = fetchFirst(ZIYUANZHAN_URL, ZIYUANZHAN_RAW_URL);
+        if (TextUtils.isEmpty(body)) return;
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray arr = root.optJSONArray("data");
+            if (arr == null) return;
+            for (int i = 0; i < arr.length() && candidates.size() < 200; i++) {
+                JSONObject site = arr.optJSONObject(i);
+                if (site == null) continue;
+                String api = site.optString("api", "").trim();
+                String napi = normalizeApi(api);
+                if (TextUtils.isEmpty(napi) || !(napi.startsWith("http://") || napi.startsWith("https://"))) continue;
+                if (findByApi(snapshot, napi) != null || removedSet0.contains(napi) || candidates.containsKey(apiKey(napi))) continue;
+                if (!isSafeResourceSite(api)) continue;
+                try {
+                    JSONObject s = new JSONObject();
+                    s.put("key", apiKey(napi));
+                    s.put("name", site.optString("name", napi));
+                    s.put("api", api);
+                    s.put("status", "recommended");
+                    candidates.put(apiKey(napi), s);
+                    probing.add(s);
+                } catch (JSONException ignored) {
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private static String fetchFirst(String... urls) {
+        for (String u : urls) {
+            if (TextUtils.isEmpty(u)) continue;
+            try {
+                String b = HttpFetcher.fetch(u, null, 8000, 8000);
+                if (!TextUtils.isEmpty(b)) return b;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** 检查站点分类是否包含成人词（拒绝）且至少一个主流影视分类（保留）。 */
+    private boolean isSafeResourceSite(String api) {
+        String sep = api.contains("?") ? "&" : "?";
+        try {
+            String body = HttpFetcher.fetch(api + sep + "ac=list", null, 5000, 5000);
+            if (TextUtils.isEmpty(body)) return false;
+            JSONObject root = new JSONObject(body);
+            JSONArray classes = root.optJSONArray("class");
+            if (classes == null || classes.length() == 0) return false;
+            boolean hasMain = false;
+            for (int i = 0; i < classes.length(); i++) {
+                String name = classes.optJSONObject(i) == null ? "" : classes.optJSONObject(i).optString("type_name", "");
+                if (TextUtils.isEmpty(name)) continue;
+                String lower = name.toLowerCase(Locale.ROOT);
+                for (String bad : ADULT_CATEGORY_KEYWORDS) {
+                    if (lower.contains(bad.toLowerCase(Locale.ROOT))) return false;
+                }
+                for (String good : MAINSTREAM_CATEGORY_KEYWORDS) {
+                    if (name.contains(good)) hasMain = true;
+                }
+            }
+            return hasMain;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private boolean isRemoved(String status) {

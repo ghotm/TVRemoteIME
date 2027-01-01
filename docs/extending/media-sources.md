@@ -60,6 +60,8 @@ CCTV-2 = https://...
 - 新协议/新源地址：在 `MovieRequestProcesser` 中增加探测与解析；
 - 新播放地址类型：在 `PlayRequestProcesser` / `VideoPlayHelper` 增加分发。
 
+内置源更新除了拉取 `awesome-zhuiju-free` 外，还会拉取 [ziyuanzhan](https://github.com/mylazily/ziyuanzhan) 的在线资源站清单（`data/online.json`）。逐站检查 MacCMS 分类：出现成人/违规关键词的站点不并入；缺少主流影视分类（电影/剧/动漫/综艺/纪录片等）的站点也不并入。
+
 ## 播放协议扩展
 
 播放器入口：
