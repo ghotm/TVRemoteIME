@@ -193,6 +193,13 @@ public class BrowserActivity extends Activity {
             if (root != null) root.postDelayed(this, 1000);
         }
     };
+    private static final long OVERLAY_AUTO_HIDE_MS = 10000;
+    private final Runnable overlayAutoHideRunnable = new Runnable() {
+        @Override public void run() {
+            if (episodeSheetOpen) closeEpisodeSheet();
+            else if (hudOpen) closeHud();
+        }
+    };
 
     private volatile PluginStore pluginStore;
     private volatile JSONArray pluginRuntime = new JSONArray();
@@ -859,8 +866,17 @@ public class BrowserActivity extends Activity {
     private void closePlayerOverlays() {
         hudOpen = false;
         episodeSheetOpen = false;
-        if (root != null) root.removeCallbacks(hudRefreshRunnable);
+        if (root != null) {
+            root.removeCallbacks(hudRefreshRunnable);
+            root.removeCallbacks(overlayAutoHideRunnable);
+        }
         setPlayerOverlayVisibility();
+    }
+
+    private void resetOverlayAutoHide() {
+        if (root == null) return;
+        root.removeCallbacks(overlayAutoHideRunnable);
+        if (hudOpen || episodeSheetOpen) root.postDelayed(overlayAutoHideRunnable, OVERLAY_AUTO_HIDE_MS);
     }
 
     private void openHud() {
@@ -876,11 +892,15 @@ public class BrowserActivity extends Activity {
             root.removeCallbacks(hudRefreshRunnable);
             root.postDelayed(hudRefreshRunnable, 1000);
         }
+        resetOverlayAutoHide();
     }
 
     private void closeHud() {
         hudOpen = false;
-        if (root != null) root.removeCallbacks(hudRefreshRunnable);
+        if (root != null) {
+            root.removeCallbacks(hudRefreshRunnable);
+            root.removeCallbacks(overlayAutoHideRunnable);
+        }
         setPlayerOverlayVisibility();
     }
 
@@ -898,10 +918,12 @@ public class BrowserActivity extends Activity {
         episodeSelectedIndex = findCurrentEpisodeIndex();
         renderEpisodeSheet();
         setPlayerOverlayVisibility();
+        resetOverlayAutoHide();
     }
 
     private void closeEpisodeSheet() {
         episodeSheetOpen = false;
+        if (root != null) root.removeCallbacks(overlayAutoHideRunnable);
         setPlayerOverlayVisibility();
     }
 
@@ -2543,6 +2565,7 @@ public class BrowserActivity extends Activity {
                         return true;
                 }
             } else if (episodeSheetOpen) {
+                resetOverlayAutoHide();
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_LEFT:
                         moveEpisodeSelection(-1);
@@ -2565,6 +2588,7 @@ public class BrowserActivity extends Activity {
                         return true;
                 }
             } else if (hudOpen) {
+                resetOverlayAutoHide();
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_LEFT:
                         cycleQuality(-1);
