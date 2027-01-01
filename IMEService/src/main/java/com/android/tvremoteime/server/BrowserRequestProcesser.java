@@ -10,6 +10,7 @@ import com.android.tvremoteime.browser.BrowserActivity;
 import com.android.tvremoteime.browser.CatalogManager;
 import com.android.tvremoteime.browser.DebugLogStore;
 import com.android.tvremoteime.browser.DrmProbe;
+import com.android.tvremoteime.browser.KernelProbe;
 import com.android.tvremoteime.browser.PluginStore;
 import com.android.tvremoteime.browser.QuickJsRuntimeHost;
 
@@ -82,6 +83,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/webview/forceStop":
                 case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
+                case "/browser/webview/kernelProbe":
                     return true;
             }
         }
@@ -161,6 +163,13 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(BrowserActivity.rebuildActiveWebView()
                             ? messageJson("ok", "已重建 WebView 并重新加载当前页面").toString()
                             : errorJson("当前没有打开的网页视频页面").toString());
+                case "/browser/webview/kernelProbe": {
+                    JSONObject out = new JSONObject();
+                    out.put("code", "ok");
+                    out.put("msg", "检测完成");
+                    out.put("kernel", KernelProbe.probe(context));
+                    return jsonResponse(out.toString());
+                }
                 case "/browser/webview/drmProbe": {
                     JSONObject out = new JSONObject();
                     out.put("code", "ok");

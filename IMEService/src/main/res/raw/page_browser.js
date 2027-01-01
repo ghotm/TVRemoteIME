@@ -98,6 +98,9 @@
       var drmProbeBusy = ref(false);
       var drmProbeText = ref('');
       var drmProbeError = ref('');
+      var kernelProbeBusy = ref(false);
+      var kernelProbeText = ref('');
+      var kernelProbeError = ref('');
 
       var groups = computed(function () {
         return (menu.value && menu.value.data) || [];
@@ -443,6 +446,41 @@
         }).catch(function () {
           drmProbeBusy.value = false;
           drmProbeError.value = '检测请求失败，请确认电视端网页视频页面仍在打开';
+        });
+      }
+      function probeKernel() {
+        kernelProbeBusy.value = true;
+        kernelProbeError.value = '';
+        kernelProbeText.value = '';
+        api.post(api.urls.browserWebviewKernelProbe, {}, { timeout: 20000, silent: true }).then(function (d) {
+          kernelProbeBusy.value = false;
+          if (!d || !isOk(d)) {
+            kernelProbeError.value = '检测失败：' + msgOf(d, '未知错误');
+            return;
+          }
+          var k = d.kernel || {};
+          var lines = [];
+          lines.push('Android：' + (k.androidVersion || '-') + '（SDK ' + (k.sdkInt || '-') + '）');
+          if (k.abi) lines.push('CPU 架构：' + k.abi + (k.is64Bit ? '（64 位可用）' : '（仅 32 位）'));
+          lines.push('当前 WebView：' + (k.webViewPackage || '-') + ' ' + (k.webViewVersion || ''));
+          lines.push('默认 UA：' + (k.defaultUserAgent || '-'));
+          var cands = k.installedCandidates || [];
+          if (cands.length) {
+            lines.push('');
+            lines.push('设备上已安装的候选内核/浏览器：');
+            cands.forEach(function (c) {
+              lines.push('  ' + (c.label || c.package) + '：' + (c.version || '-') + (c.isProvider ? '（WebView 内核包）' : '（独立应用）'));
+            });
+          }
+          lines.push('');
+          lines.push('当前可页内切换：' + (k.switchable ? '支持' : '不支持'));
+          if (k.switchableReason) lines.push('说明：' + k.switchableReason);
+          if (k.recommendation) lines.push('建议：' + k.recommendation);
+          if (k.error) lines.push('探测错误：' + k.error);
+          kernelProbeText.value = lines.join('\n');
+        }).catch(function () {
+          kernelProbeBusy.value = false;
+          kernelProbeError.value = '检测请求失败，请确认电视端服务正常';
         });
       }
       function switchView(v) {
@@ -843,7 +881,8 @@
         clearCookieUrl: clearCookieUrl, clearCookieBusy: clearCookieBusy, clearLogin: clearLogin,
         debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug, fmtLogTime: fmtLogTime,
         forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView, rebuildBusy: rebuildBusy, rebuildWebView: rebuildWebView,
-        drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm
+        drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm,
+        kernelProbeBusy: kernelProbeBusy, kernelProbeText: kernelProbeText, kernelProbeError: kernelProbeError, probeKernel: probeKernel
       };
     },
     template:
@@ -1091,6 +1130,16 @@
       '      <div class="tv-row tv-row-gap tv-mt">' +
       '        <el-button size="large" type="primary" :loading="rebuildBusy" @click="rebuildWebView"><tv-icon name="Refresh" :size="18"/> 重建 WebView</el-button>' +
       '        <el-button size="large" type="danger" :loading="forceStopBusy" @click="forceStopWebView"><tv-icon name="Delete" :size="18"/> 强制结束 WebView</el-button>' +
+      '      </div>' +
+      '    </tv-card>' +
+      '    <tv-card title="内核探测" icon="Monitor">' +
+      '      <p class="tv-hint-text">检测电视 Android 版本、CPU 架构、当前 WebView 版本以及设备上可用的候选内核，用于判断能否切换或升级内核。</p>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" :loading="kernelProbeBusy" @click="probeKernel">探测内核</el-button>' +
+      '      </div>' +
+      '      <div v-if="kernelProbeError" class="tv-browser-group-error">{{ kernelProbeError }}</div>' +
+      '      <div v-if="kernelProbeText" class="tv-browser-debug-list tv-mt">' +
+      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ kernelProbeText }}</div></div>' +
       '      </div>' +
       '    </tv-card>' +
       '    <tv-card title="DRM 能力检测" icon="Key">' +
