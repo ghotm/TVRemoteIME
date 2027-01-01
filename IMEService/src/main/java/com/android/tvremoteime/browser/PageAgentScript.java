@@ -7,7 +7,7 @@ public final class PageAgentScript {
     public static final String JS = """
 (function(){
 'use strict';
-if(window.__tvPageAgentVersion===2)return;
+if(window.__tvPageAgentVersion===2){try{if(window.__tvNativePage&&window.__tvNativePage.event)window.__tvNativePage.event(JSON.stringify({event:'pageReady'}));}catch(e){}return;}
 window.__tvPageAgentVersion=2;
 var CFG=window.__tvPageConfig||{};
 var MANUAL_PAUSE=false,lastEndedAt=0;
