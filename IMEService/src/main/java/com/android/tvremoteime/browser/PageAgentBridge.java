@@ -24,4 +24,7 @@ public interface PageAgentBridge {
 
     /** 设置插件返回的主 video 选择器或 DOM 句柄（JSON 字面量：字符串或 {"__handle":"..."}）。 */
     default void setVideoOverride(String rawJson) { }
+
+    /** 在页面上注入一次真实触摸点击（页面收到 isTrusted 事件）。坐标为 WebView 内 CSS 像素。 */
+    default boolean tapAt(float x, float y) { return false; }
 }

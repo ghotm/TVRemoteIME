@@ -62,6 +62,19 @@ const els = await ctx.dom.queryAll('.episode-item');
 
 选择器必须为字符串，长度 ≤256，不允许引号、反斜杠、换行等字符。句柄可跨调用传递；页面刷新后悬空句柄会尝试按原 selector 重解析。
 
+## ctx.input
+
+用于向页面注入真实触摸点击（页面收到 `isTrusted=true` 的事件），用于只有真实用户手势才起播的站点（例如优酷移动页）。
+
+```js
+await ctx.input.tap();                   // 自动定位视频/播放按钮中心
+await ctx.input.tap(x, y);               // 可选：指定 WebView 内 CSS 像素坐标
+```
+
+| 方法 | 说明 |
+|---|---|
+| `tap()` / `tap(x, y)` | 注入一次真实触摸点击，返回 `true/false` |
+
 ## resolve(ctx, item, options)
 
 插件可声明 `resolve` 能力，把目录条目解析为统一的媒体描述，由宿主选择网页或直链播放后端：

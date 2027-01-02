@@ -192,6 +192,28 @@ function finish(callId,r){
     window.__tvNativePage.result(callId,true,JSON.stringify(val===undefined?null:val));
   }catch(e){try{window.__tvNativePage.result(callId,false,JSON.stringify({code:'page-error',message:String(e)}));}catch(x){}}
 }
+function nativeTap(x,y){
+  try{if(!window.__tvNativePage||!window.__tvNativePage.tapAt)return false;
+    return !!window.__tvNativePage.tapAt(Math.round(x),Math.round(y));
+  }catch(e){return false;}
+}
+function handleInputTarget(args){
+  var tries=[];
+  if(args&&typeof args.selector==='string'&&args.selector)tries.push(args.selector);
+  tries.push('.x-video-play-ico');
+  tries.push('video');
+  for(var i=0;i<tries.length;i++){
+    var el=null;
+    try{el=document.querySelector(tries[i]);}catch(e){}
+    if(!el)continue;
+    var r=el.getBoundingClientRect();
+    var cx=r.left+r.width/2,cy=r.top+r.height/2;
+    if(r.width>0&&r.height>0&&cx>=0&&cy>=0&&cx<=window.innerWidth&&cy<=window.innerHeight)return {x:cx,y:cy};
+  }
+  var v=findVideo();
+  if(v){var vr=v.getBoundingClientRect();if(vr.width>0&&vr.height>0)return {x:vr.left+vr.width/2,y:vr.top+vr.height/2};}
+  return {x:NaN,y:NaN};
+}
 window.__tvPageAgent={
   setVideo:function(v){try{videoOverride=(v===undefined?null:v);}catch(e){videoOverride=null;}},
   getVideoState:function(){try{return JSON.stringify(videoState(findVideo()));}catch(e){return '';}},
@@ -207,6 +229,30 @@ window.__tvPageAgent={
       if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
       if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'||op==='video.fullscreen'){finish(callId,handleVideo(op.substring(6),args));return;}
       if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){finish(callId,handlePlayer(op.substring(7),args));return;}
+      if(op==='debug.eval'){
+        try{
+          var src=String(args.js||'');
+          if(src.length>4000){finish(callId,{err:'too-long'});return;}
+          var fn=window.Function('window','document','location',src);
+          var out=fn(window,document,location);
+          var json='';try{json=JSON.stringify(out);}catch(e){json=String(out);}
+          if(json===undefined)json='null';
+          finish(callId,{val:{result:json==null?'null':json,type:typeof out}});
+        }catch(e){finish(callId,{err:'eval-error',message:String(e&&e.message||e)});}
+        return;
+      }
+      if(op==='input.tap'){
+        try{
+          var tx=Number(args.x),ty=Number(args.y);
+          if(!isFinite(tx)||!isFinite(ty)){
+            var t=handleInputTarget(args);
+            tx=t.x;ty=t.y;
+          }
+          if(!isFinite(tx)||!isFinite(ty)){finish(callId,{err:'no-tap-target'});return;}
+          finish(callId,{val:nativeTap(tx,ty)});
+        }catch(e){finish(callId,{err:'tap-failed'});}
+        return;
+      }
       if(op==='popup.detect'){finish(callId,{val:detectPopup()});return;}
       if(op==='popup.genericClose'){finish(callId,{val:genericClosePopup()});return;}
       if(op==='popup.closeSelectors'){finish(callId,{val:closePopupSelectors(args.selectors)});return;}

@@ -736,7 +736,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         final ContextEntry entry = contexts.get(contextId);
         if (entry == null) return;
         boolean isPage = method != null && (method.startsWith("dom.") || method.startsWith("video.")
-                || method.startsWith("player.")
+                || method.startsWith("player.")||method.startsWith("input.")
                 || "navigate".equals(method) || "episodes.set".equals(method) || "qualities.set".equals(method));
         (isPage ? pageExecutor : ioExecutor).execute(new Runnable() {
             @Override public void run() {
@@ -989,6 +989,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         if ("player.qualities".equals(m)) return pageTool(entry, "player.qualities", args);
         if ("player.setQuality".equals(m)) return pageTool(entry, "player.setQuality", args);
         if ("player.qualityState".equals(m)) return pageTool(entry, "player.qualityState", args);
+        if ("input.tap".equals(m)) return pageTool(entry, "input.tap", args);
         if ("navigate".equals(m)) return pageTool(entry, "navigate", args);
         if ("episodes.set".equals(m)) return pageTool(entry, "episodes.set", args);
         if ("qualities.set".equals(m)) return pageTool(entry, "qualities.set", args);

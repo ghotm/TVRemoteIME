@@ -6,11 +6,13 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -372,6 +374,19 @@ public class BrowserActivity extends Activity {
             handlePageEvent(eventJson);
         }
         @JavascriptInterface
+        public boolean tapAt(final int xCss, final int yCss) {
+            final CountDownLatch latch = new CountDownLatch(1);
+            final boolean[] ok = {false};
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    ok[0] = dispatchTrustedTap(xCss, yCss);
+                    latch.countDown();
+                }
+            });
+            try { latch.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            return ok[0];
+        }
+        @JavascriptInterface
         public boolean openEpisode(String epJson) {
             try {
                 JSONObject ep = new JSONObject(epJson == null ? "{}" : epJson);
@@ -480,6 +495,18 @@ public class BrowserActivity extends Activity {
         @Override public boolean isPageReady() { return pageReady && webView != null; }
         @Override public String currentPluginId() { return currentPluginId; }
         @Override public String pageHeader(String url, String name) { return pageHeaderStore.get(url, name); }
+        @Override public boolean tapAt(final float x, final float y) {
+            final CountDownLatch latch = new CountDownLatch(1);
+            final boolean[] ok = {false};
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    ok[0] = dispatchTrustedTap((int) x, (int) y);
+                    latch.countDown();
+                }
+            });
+            try { latch.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            return ok[0];
+        }
         @Override public void setVideoOverride(final String rawJson) {
             if (webView == null || TextUtils.isEmpty(rawJson)) return;
             final String safe = rawJson.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
@@ -3088,6 +3115,36 @@ public class BrowserActivity extends Activity {
                         }
                     }
                 });
+    }
+
+    /** 在 WebView 上注入一次真实触摸点击（页面收到 isTrusted 的 touch 事件）。入参为 CSS 像素。 */
+    private boolean dispatchTrustedTap(int xCss, int yCss) {
+        final WebView wv = webView;
+        if (wv == null) return false;
+        try {
+            float density = getResources().getDisplayMetrics().density;
+            final float x = xCss * density;
+            final float y = yCss * density;
+            final long downTime = SystemClock.uptimeMillis();
+            MotionEvent downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+            downEvent.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            wv.dispatchTouchEvent(downEvent);
+            downEvent.recycle();
+            wv.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try {
+                        MotionEvent upEvent = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0);
+                        upEvent.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                        wv.dispatchTouchEvent(upEvent);
+                        upEvent.recycle();
+                    } catch (Exception ignored) { }
+                }
+            }, 60);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "真实触摸注入失败: " + e.getMessage());
+            return false;
+        }
     }
 
     private void callDefaultCapability(final String cap, String argsJson) {
