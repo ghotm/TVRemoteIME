@@ -152,10 +152,11 @@ function iqiyiPanelOpen(){
 function iqiyiClick(el){
   try{
     var pp=iqiyiReactProps(el);
-    if(pp&&typeof pp.onClick==='function'){
+    if(pp){
       var ev={currentTarget:el,target:el,nativeEvent:{clientX:0,clientY:0,preventDefault:function(){},stopPropagation:function(){}},preventDefault:function(){},stopPropagation:function(){}};
-      pp.onClick(ev);
-      return true;
+      // 爱奇艺按钮需要先 hover（onMouseEnter）激活浮层状态，直接 onClick 不生效
+      if(typeof pp.onMouseEnter==='function'){try{pp.onMouseEnter(ev);}catch(e){}}
+      if(typeof pp.onClick==='function'){pp.onClick(ev);return true;}
     }
   }catch(e){}
   try{el.click();return true;}catch(e){}
@@ -200,7 +201,7 @@ function iqiyiBuildResult(){
     var items=iqiyiQualityItems();
     var curName=ctl?(ctl.textContent||'').trim():'';
     if(!items.length)return null;
-    var out=[],cur=0;
+    var out=[];
     for(var i=0;i<items.length;i++){
       var t=items[i].text||'';
       var nm=iqiyiOptionName(t);
@@ -208,11 +209,16 @@ function iqiyiBuildResult(){
       var val=0;
       var m=t.match(/([0-9]{3,4})P/);
       if(m)val=parseInt(m[1],10)||0;
-      out.push({name:nm,qn:val});
-      if(curName&&(t.indexOf(curName)>=0||curName.indexOf(nm)>=0))cur=i;
+      out.push({name:nm,qn:val,text:t});
     }
     if(!out.length)return null;
-    return {items:out,currentIndex:cur};
+    var cur=0,nc=(curName||'').replace(/\s+/g,''),found=false;
+    for(var a=0;a<out.length;a++){if(out[a].name.replace(/\s+/g,'')===nc){cur=a;found=true;break;}}
+    if(!found&&nc){
+      for(var b=0;b<out.length;b++){var tt=(out[b].text||'').replace(/\s+/g,'');if(tt.indexOf(nc)>=0){cur=b;break;}}
+    }
+    var finalOut=out.map(function(o){return {name:o.name,qn:o.qn};});
+    return {items:finalOut,currentIndex:cur};
   }catch(e){return null;}
 }
 function iqiyiEnsurePanel(cb,attempt){
