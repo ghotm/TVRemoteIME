@@ -100,12 +100,15 @@ export async function resolve(ctx, item, options) {
 
 ## ctx.player
 
-仅在页面暴露 `window.player`（例如 B 站移动版 H5 播放器）时可用，用来读取和切换播放器清晰度：
+用于读取和切换当前页面播放器清晰度，优先走站点播放器接口，其次走页面控件：
 
 ```js
 const data = await ctx.player.qualities(); // { items: [{ name, qn }], currentIndex }
 if (data) await ctx.player.setQuality(data.items[0].qn);
 ```
+
+- B 站移动版：走 `window.player.changeQuality(qn)` 与 `__PLAYER_PLAYURL_RAW__.result.support_formats`；
+- 爱奇艺 PC 版：读取控制栏清晰度按钮与清晰度浮层选项（首次调用会先点击按钮展开浮层并返回 `{ pending: true }`，再次调用返回选项列表），`setQuality(qn)` 点击对应选项。
 
 ## ctx.video()
 

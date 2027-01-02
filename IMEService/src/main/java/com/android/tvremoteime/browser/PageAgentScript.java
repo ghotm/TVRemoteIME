@@ -127,6 +127,44 @@ function handleDom(op,args){
   if(op==='wait'){var selw=String(args.selector||'');if(!validSelector(selw))return {err:'invalid-selector'};var tmo=Number(args.timeoutMs)||10000;if(tmo>30000)tmo=30000;if(waitActive>=4)return {err:'too-many-waits'};waitActive++;return new Promise(function(resolve){var started=Date.now();var timer=setInterval(function(){var el=null;try{el=document.querySelector(selw);}catch(e){}if(el){clearInterval(timer);waitActive=Math.max(0,waitActive-1);resolve({val:storeHandle(el,selw,0)});return;}if(Date.now()-started>=tmo){clearInterval(timer);waitActive=Math.max(0,waitActive-1);resolve({val:null});}},250);});}
   return {err:'unknown-op'};
 }
+function iqiyiReactProps(el){try{var ks=Object.keys(el);for(var i=0;i<ks.length;i++){if(ks[i].indexOf('__reactProps')===0)return el[ks[i]];}}catch(e){}return null;}
+function iqiyiCompatScreen(){try{return document.querySelector('[data-xplayer-control-key=bitstream]')!==null;}catch(e){return false;}}
+function iqiyiQualityItems(){
+  try{
+    var its=document.querySelectorAll('[class*=bitstreamItem_bsItem]');
+    var out=[];
+    for(var i=0;i<its.length;i++){
+      var it=its[i];
+      var r=it.getBoundingClientRect();
+      var t=(it.textContent||'').replace(/\s+/g,' ').trim().slice(0,32);
+      if(!t)continue;
+      var name=t.replace(/VIP$/,'').replace(/SDR$/,'').trim().slice(0,24)||t.slice(0,24);
+      out.push({el:it,name:name,text:t,top:r.top,bottom:r.bottom});
+    }
+    return out;
+  }catch(e){return [];}
+}
+function iqiyiPanelOpen(){
+  var items=iqiyiQualityItems();
+  for(var i=0;i<items.length;i++){if(items[i].bottom>0&&items[i].top<window.innerHeight)return true;}
+  return false;
+}
+function iqiyiClick(el){
+  try{
+    var pp=iqiyiReactProps(el);
+    if(pp&&typeof pp.onClick==='function'){
+      var ev={currentTarget:el,target:el,nativeEvent:{clientX:0,clientY:0,preventDefault:function(){},stopPropagation:function(){}},preventDefault:function(){},stopPropagation:function(){}};
+      pp.onClick(ev);
+      return true;
+    }
+  }catch(e){}
+  try{el.click();return true;}catch(e){}
+  return false;
+}
+function iqiyiControl(){
+  return document.querySelector('[data-xplayer-control-key=bitstream] .playerButtons_resBtn__hlPR-')
+    || document.querySelector('[data-xplayer-control-key=bitstream] [data-ai-entity]');
+}
 function playerQualityList(){
   try{
     var pl=window.player;
@@ -150,6 +188,101 @@ function playerQualityList(){
     if(curIdx<0)curIdx=0;
     return {items:out,currentIndex:curIdx};
   }catch(e){return null;}
+}
+function iqiyiOptionName(text){
+  var t=String(text||'').replace(/\s+/g,' ').trim();
+  t=t.replace(/\s*(VIP|SDR|HDR|杜比)$/,'').replace(/\s*(VIP|SDR|HDR|杜比)/g,'').trim();
+  return t.slice(0,24)||t;
+}
+function iqiyiBuildResult(){
+  try{
+    var ctl=iqiyiControl();
+    var items=iqiyiQualityItems();
+    var curName=ctl?(ctl.textContent||'').trim():'';
+    if(!items.length)return null;
+    var out=[],cur=0;
+    for(var i=0;i<items.length;i++){
+      var t=items[i].text||'';
+      var nm=iqiyiOptionName(t);
+      if(!nm)continue;
+      var val=0;
+      var m=t.match(/([0-9]{3,4})P/);
+      if(m)val=parseInt(m[1],10)||0;
+      out.push({name:nm,qn:val});
+      if(curName&&(t.indexOf(curName)>=0||curName.indexOf(nm)>=0))cur=i;
+    }
+    if(!out.length)return null;
+    return {items:out,currentIndex:cur};
+  }catch(e){return null;}
+}
+function iqiyiEnsurePanel(cb,attempt){
+  attempt=attempt||0;
+  try{
+    var r=iqiyiBuildResult();
+    if(r){cb(r);return;}
+    var ctl=iqiyiControl();
+    if(!ctl){cb(null);return;}
+    if(attempt===0||attempt===2||attempt===4){iqiyiClick(ctl);}
+    if(attempt>=6){cb(null);return;}
+    setTimeout(function(){iqiyiEnsurePanel(cb,attempt+1);},250);
+  }catch(e){cb(null);}
+}
+function iqiyiSetQualityAsync(qn,cb){
+  try{
+    var items=iqiyiQualityItems();
+    if(!items.length){
+      var ctl=iqiyiControl();
+      if(!ctl){cb({err:'no-iqiyi-control'});return;}
+      iqiyiClick(ctl);
+      setTimeout(function(){
+        var its=iqiyiQualityItems();
+        doIqiyiPick(its,qn,cb);
+      },600);
+      return;
+    }
+    doIqiyiPick(items,qn,cb);
+  }catch(e){cb({err:'quality-failed'});}
+}
+function doIqiyiPick(items,qn,cb){
+  try{
+    var idx=-1;
+    if(typeof qn==='string'&&isNaN(Number(qn))){
+      for(var j=0;j<items.length;j++){if(iqiyiOptionName(items[j].text)===qn||items[j].text===qn){idx=j;break;}}
+    }else{
+      var n=Number(qn)||0;
+      if(n>=100){
+        for(var k=0;k<items.length;k++){if((items[k].text||'').indexOf(n+'P')>=0){idx=k;break;}}
+      }
+      if(idx<0&&n>=0&&n<items.length)idx=n;
+    }
+    if(idx<0||idx>=items.length){cb({err:'invalid-qn'});return;}
+    iqiyiClick(items[idx].el);
+    cb({val:true});
+  }catch(e){cb({err:'quality-failed'});}
+}
+function handlePlayerAsync(op,args,callId){
+  if(op==='qualities'){
+    var r=playerQualityList();
+    if(r){finish(callId,{val:r});return true;}
+    if(iqiyiCompatScreen()){
+      iqiyiEnsurePanel(function(res){
+        if(res)finish(callId,{val:res});
+        else finish(callId,{err:'no-player-quality'});
+      });
+      return true;
+    }
+    return false;
+  }
+  if(op==='setQuality'){
+    var pl=window.player;
+    if(pl&&typeof pl.changeQuality==='function')return false;
+    if(iqiyiCompatScreen()){
+      iqiyiSetQualityAsync(args.qn,function(res){finish(callId,res);});
+      return true;
+    }
+    return false;
+  }
+  return false;
 }
 function handlePlayer(op,args){
   if(op==='qualities'){
@@ -228,7 +361,7 @@ window.__tvPageAgent={
     try{
       if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
       if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'||op==='video.fullscreen'){finish(callId,handleVideo(op.substring(6),args));return;}
-      if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){finish(callId,handlePlayer(op.substring(7),args));return;}
+      if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){var psub=op.substring(7);if(!handlePlayerAsync(psub,args,callId)){finish(callId,handlePlayer(psub,args));}return;}
       if(op==='debug.eval'){
         try{
           var src=String(args.js||'');
