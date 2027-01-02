@@ -98,6 +98,10 @@
       var drmProbeBusy = ref(false);
       var drmProbeText = ref('');
       var drmProbeError = ref('');
+      var evalJsCode = ref('');
+      var evalJsBusy = ref(false);
+      var evalJsError = ref('');
+      var evalJsResult = ref('');
       var kernelProbeBusy = ref(false);
       var kernelProbeText = ref('');
       var kernelProbeError = ref('');
@@ -463,6 +467,33 @@
         }).catch(function () {
           drmProbeBusy.value = false;
           drmProbeError.value = '检测请求失败，请确认电视端网页视频页面仍在打开';
+        });
+      }
+      function runEvalJs() {
+        var code = (evalJsCode.value || '').trim();
+        if (!code) {
+          evalJsError.value = '请先输入要执行的 JS 表达式';
+          return;
+        }
+        evalJsBusy.value = true;
+        evalJsError.value = '';
+        evalJsResult.value = '';
+        api.post(api.urls.browserWebviewEval, { js: code }, { timeout: 15000, silent: true }).then(function (d) {
+          evalJsBusy.value = false;
+          if (!d || !isOk(d)) {
+            evalJsError.value = '执行失败：' + msgOf(d, '未知错误');
+            return;
+          }
+          var out = d.result;
+          if (out === undefined || out === null) out = '(无返回值)';
+          try {
+            var parsed = JSON.parse(out);
+            out = JSON.stringify(parsed, null, 2);
+          } catch (e) { /* 保持原样 */ }
+          evalJsResult.value = out;
+        }).catch(function (e) {
+          evalJsBusy.value = false;
+          evalJsError.value = '请求失败：' + ((e && e.message) || '请确认电视端网页视频页面仍在打开');
         });
       }
       function probeKernel() {
@@ -1193,6 +1224,7 @@
         debugLogs: debugLogs, debugLoading: debugLoading, debugError: debugError, loadDebug: loadDebug, clearDebug: clearDebug, fmtLogTime: fmtLogTime,
         forceStopBusy: forceStopBusy, forceStopWebView: forceStopWebView, rebuildBusy: rebuildBusy, rebuildWebView: rebuildWebView,
         drmProbeBusy: drmProbeBusy, drmProbeText: drmProbeText, drmProbeError: drmProbeError, probeDrm: probeDrm,
+        evalJsCode: evalJsCode, evalJsBusy: evalJsBusy, evalJsError: evalJsError, evalJsResult: evalJsResult, runEvalJs: runEvalJs,
         kernelProbeBusy: kernelProbeBusy, kernelProbeText: kernelProbeText, kernelProbeError: kernelProbeError, probeKernel: probeKernel,
         kernelState: kernelState, kernelCatalog: kernelCatalog, kernelCatalogBusy: kernelCatalogBusy, kernelCatalogError: kernelCatalogError,
         loadKernelCatalog: loadKernelCatalog, activateKernel: activateKernel, clearKernel: clearKernel, downloadKernel: downloadKernel,
@@ -1514,6 +1546,19 @@
       '      <div v-if="drmProbeError" class="tv-browser-group-error">{{ drmProbeError }}</div>' +
       '      <div v-if="drmProbeText" class="tv-browser-debug-list tv-mt">' +
       '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg">{{ drmProbeText }}</div></div>' +
+      '      </div>' +
+      '    </tv-card>' +
+      '    <tv-card title="JS 执行" icon="MagicStick">' +
+      '      <p class="tv-hint-text">在当前打开的网页视频页面里执行一段 JS 表达式并返回结果（最长 4000 字符，5 秒超时）。示例：document.title、location.href。</p>' +
+      '      <div class="tv-mt">' +
+      '        <el-input v-model="evalJsCode" type="textarea" :rows="4" placeholder="输入 JS 表达式，例如 document.title 或 1+1" />' +
+      '      </div>' +
+      '      <div class="tv-row tv-row-gap tv-mt">' +
+      '        <el-button size="large" type="primary" :loading="evalJsBusy" @click="runEvalJs">执行</el-button>' +
+      '      </div>' +
+      '      <div v-if="evalJsError" class="tv-browser-group-error">{{ evalJsError }}</div>' +
+      '      <div v-if="evalJsResult" class="tv-browser-debug-list tv-mt">' +
+      '        <div class="tv-browser-debug-row"><div class="tv-browser-debug-msg" style="white-space:pre-wrap;word-break:break-all;">{{ evalJsResult }}</div></div>' +
       '      </div>' +
       '    </tv-card>' +
       '    <tv-card title="调试日志" icon="Warning">' +

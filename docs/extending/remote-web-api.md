@@ -74,6 +74,7 @@ getRequestProcessers.add(new DemoRequestProcesser());
 | POST | `/browser/webview/rebuild` | 重建 WebView 并重载当前页面 |
 | POST | `/browser/webview/drmProbe` | 检测 Widevine/EME |
 | POST | `/browser/webview/kernelProbe` | 探测系统/候选 WebView 内核 |
+| POST | `/browser/webview/eval` | 在当前网页页面执行一段 JS 表达式（params `js`，≤4000 字符，5 秒超时） |
 | GET | `/browser/webview/kernel` | 外部内核状态（已选/已生效/已装列表） |
 | GET | `/browser/webview/kernel/catalog` | 拉取官方内核索引（按架构过滤） |
 | POST | `/browser/webview/kernel/installLocal` | 上传本地内核 APK 安装 |
