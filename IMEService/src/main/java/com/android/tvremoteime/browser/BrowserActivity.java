@@ -702,6 +702,8 @@ public class BrowserActivity extends Activity {
             isFullscreenCustom = false;
             customViewCallback = null;
             createWebView();
+            // 重建后必须重新注册 PageAgent 桥，否则插件页面工具（dom.*/video.*）全部 page-not-ready
+            if (qjsHost != null && pageBridge != null) qjsHost.setPageBridge(pageBridge);
             applyThirdPartyCookies(loginMode);
             if (webView != null && !TextUtils.isEmpty(targetUrl)) {
                 try { webView.loadUrl(targetUrl); } catch (Exception ignored) { }
@@ -1463,6 +1465,22 @@ public class BrowserActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                try {
+                    if (request != null && request.getUrl() != null) {
+                        return blockNonHttpScheme(request.getUrl().getScheme(), request.getUrl().toString());
+                    }
+                } catch (Exception ignored) { }
+                return false;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                try {
+                    String scheme = null;
+                    int i = url == null ? -1 : url.indexOf(':');
+                    if (i > 0) scheme = url.substring(0, i);
+                    return blockNonHttpScheme(scheme, url);
+                } catch (Exception ignored) { }
                 return false;
             }
 
@@ -3057,6 +3075,15 @@ public class BrowserActivity extends Activity {
         } catch (Exception ignored) { }
         if (qjsHost.hasCapability(pid, "episodes") && !qjsHost.hasCapability(pid, method)) return "";
         return method;
+    }
+
+    /** 拦截 intent://、hntvmobile:// 等非 http(s) scheme，避免页面唤起系统「打开方式」选择弹窗。 */
+    private boolean blockNonHttpScheme(String scheme, String url) {
+        if (scheme == null || scheme.isEmpty()) return false;
+        String s = scheme.toLowerCase();
+        if ("http".equals(s) || "https".equals(s) || "about".equals(s) || "data".equals(s) || "blob".equals(s)) return false;
+        dlog(currentPluginId, "browser", "webview", "url-scheme-blocked", s, url == null ? "" : url);
+        return true;
     }
 
     /** 调试日志快捷方法：写入 DebugLogStore（pluginId 为空时记为 browser）。 */
