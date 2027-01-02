@@ -1628,7 +1628,7 @@ public class BrowserActivity extends Activity {
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 String url = currentUrl == null ? "" : currentUrl;
-                Log.w(TAG, "WebView 渲染进程崩溃，等待用户手动重建：" + url);
+                Log.w(TAG, "WebView 渲染进程崩溃，自动重建：" + url);
                 pageReady = false;
                 clearReportedData();
                 try {
@@ -1637,6 +1637,15 @@ public class BrowserActivity extends Activity {
                             "", "");
                 } catch (Exception ignored) { }
                 if (qjsHost != null && pageBridge != null) qjsHost.clearPageBridge(pageBridge);
+                // 自动重建一次当前页面，避免页面卡死无法继续播放（用 url 变量，避免 currentUrl 已被关闭页面清空）
+                final String targetUrl = url;
+                try {
+                    view.post(new Runnable() {
+                        @Override public void run() {
+                            if (!TextUtils.isEmpty(targetUrl)) rebuildWebViewAndLoad(targetUrl, "render-gone", "渲染进程崩溃后自动重建");
+                        }
+                    });
+                } catch (Exception ignored) { }
                 return true;
             }
         });
