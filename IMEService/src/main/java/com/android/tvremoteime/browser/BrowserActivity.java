@@ -206,8 +206,8 @@ public class BrowserActivity extends Activity {
     /** UA 里 Chrome 版本下限：内核版本低于此时伪装到该版本，避免被站点判定“浏览器版本太低”。 */
     private static final String MIN_UA_CHROME_VERSION = "131.0.0.0";
     private static final int MIN_UA_CHROME_MAJOR = 131;
-    private static final String HUD_HINT_NORMAL = "←→ 快退/快进 · OK 播放/暂停 · ↑ 选集 · ↓ 清晰度 · BACK 收起";
-    private static final String HUD_HINT_QUALITY = "清晰度选择：←→ 切换 · OK/↓/BACK 返回 · ↑ 选集";
+    private static final String HUD_HINT_NORMAL = "←→ 快退/快进 · OK 播放/暂停 · ↑ 选集 · ↓ 清晰度 · ⮌ 收起";
+    private static final String HUD_HINT_QUALITY = "清晰度选择：←→ 切换 · OK/↓ 返回 · ⮌ 收起 · ↑ 选集";
     private final Runnable overlayAutoHideRunnable = new Runnable() {
         @Override public void run() {
             if (episodeSheetOpen) closeEpisodeSheet();
@@ -1047,7 +1047,7 @@ public class BrowserActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
 
         TextView sheetHint = new TextView(this);
-        sheetHint.setText("←→↑↓ 选择集数 · OK 播放 · 返回关闭");
+        sheetHint.setText("←→↑↓ 选择集数 · OK 播放 · ⮌ 关闭");
         sheetHint.setTextColor(REQ_DRAWER_SUB);
         sheetHint.setTextSize(12);
         sheetHint.setPadding(0, dp(8), 0, 0);
