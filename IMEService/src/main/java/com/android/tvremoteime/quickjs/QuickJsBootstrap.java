@@ -86,7 +86,7 @@ function makeCtx(env){
   ctx.navigate=function(url){ return hc('navigate',{url:String(url||'')}).then(unwrap); };
   ctx.episodes={ set:function(list){ return hc('episodes.set',{list:list}).then(unwrap); } };
   ctx.input={ tap:function(x,y){ var a={}; if(x!==undefined&&x!==null){a.x=Number(x)||0;a.y=Number(y)||0;} return hc('input.tap',a).then(unwrap); } };
-  ctx.qualities={ set:function(list,currentIndex){ return hc('qualities.set',{list:list,currentIndex:currentIndex}).then(unwrap); } };
+  ctx.qualities={ set:function(list,currentIndex){ var arr=Array.isArray(list)?list:[]; var norm=[]; for(var i=0;i<arr.length;i++){ var it=arr[i]; norm.push(it&&typeof it==='object'?it:{name:String(it)}); } return hc('qualities.set',{list:norm,currentIndex:currentIndex}).then(unwrap); } };
   ctx.storage={
     get:function(key){ return hc('storage.get',{key:String(key||'')}).then(unwrap); },
     set:function(key,value){ return hc('storage.set',{key:String(key||''),value:value===undefined?null:value}).then(unwrap); }
