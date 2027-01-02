@@ -87,6 +87,7 @@ public class BrowserRequestProcesser implements RequestProcesser {
                 case "/browser/webview/rebuild":
                 case "/browser/webview/drmProbe":
                 case "/browser/webview/kernelProbe":
+                case "/browser/webview/eval":
                     return true;
                 case "/browser/webview/kernel/installLocal":
                 case "/browser/webview/kernel/download":
@@ -189,6 +190,12 @@ public class BrowserRequestProcesser implements RequestProcesser {
                     return jsonResponse(BrowserActivity.rebuildActiveWebView()
                             ? messageJson("ok", "已重建 WebView 并重新加载当前页面").toString()
                             : errorJson("当前没有打开的网页视频页面").toString());
+                case "/browser/webview/eval": {
+                    String js = params.get("js");
+                    if (js == null || js.trim().isEmpty()) return jsonResponse(errorJson("缺少 js 参数").toString());
+                    if (js.length() > 4000) return jsonResponse(errorJson("js 太长（上限 4000 字符）").toString());
+                    return jsonResponse(BrowserActivity.evaluateActiveJs(js, 5000).toString());
+                }
                 case "/browser/webview/kernelProbe": {
                     JSONObject out = new JSONObject();
                     out.put("code", "ok");

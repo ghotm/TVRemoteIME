@@ -579,6 +579,74 @@ public class BrowserActivity extends Activity {
         return out;
     }
 
+    /** 调试用：在当前前台 BrowserActivity 的 WebView 主世界执行一段 JS 表达式并返回结果。 */
+    public static JSONObject evaluateActiveJs(final String js, long timeoutMs) {
+        JSONObject out = new JSONObject();
+        WeakReference<BrowserActivity> ref = activeActivity;
+        final BrowserActivity a = ref == null ? null : ref.get();
+        if (a == null || a.isFinishing() || a.isDestroyed() || a.webView == null) {
+            try {
+                out.put("ok", false);
+                out.put("code", "no-activity");
+                out.put("message", "当前没有打开的网页视频页面");
+            } catch (JSONException ignored) { }
+            return out;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] raw = new String[1];
+        final boolean[] failed = new boolean[1];
+        a.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (a.webView == null) { latch.countDown(); return; }
+                try {
+                    a.webView.evaluateJavascript("(function(){try{return JSON.stringify((function(){return (" + js + ");})());}catch(e){return JSON.stringify({__error:String(e&&e.message||e)});}})()", new android.webkit.ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            raw[0] = value;
+                            latch.countDown();
+                        }
+                    });
+                } catch (Throwable t) {
+                    failed[0] = true;
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(Math.max(1000L, timeoutMs), TimeUnit.MILLISECONDS)) {
+                try { out.put("ok", false); out.put("code", "timeout"); out.put("message", "求值超时"); } catch (JSONException ignored) { }
+                return out;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            try { out.put("ok", false); out.put("code", "interrupted"); } catch (JSONException ignored) { }
+            return out;
+        }
+        if (failed[0] || raw[0] == null || raw[0].isEmpty() || "null".equals(raw[0])) {
+            try { out.put("ok", false); out.put("code", "no-result"); out.put("message", "未获取到结果"); } catch (JSONException ignored) { }
+            return out;
+        }
+        try {
+            Object v = new org.json.JSONTokener(raw[0]).nextValue();
+            if (v instanceof String) v = new org.json.JSONTokener((String) v).nextValue();
+            if (v instanceof JSONObject) {
+                JSONObject obj = (JSONObject) v;
+                if (obj.has("__error")) {
+                    out.put("ok", false);
+                    out.put("code", "eval-error");
+                    out.put("message", obj.optString("__error"));
+                    return out;
+                }
+                obj.put("ok", true);
+                return obj;
+            }
+            out.put("ok", true);
+            out.put("result", String.valueOf(v));
+        } catch (Exception e) {
+            try { out.put("ok", false); out.put("code", "parse-error"); out.put("message", String.valueOf(e.getMessage())); } catch (JSONException ignored) { }
+        }
+        return out;
+    }
+
     private static void pollDrmProbe(final BrowserActivity a, final CountDownLatch latch,
                                      final String[] raw, final long deadline) {
         if (System.currentTimeMillis() >= deadline) { latch.countDown(); return; }
