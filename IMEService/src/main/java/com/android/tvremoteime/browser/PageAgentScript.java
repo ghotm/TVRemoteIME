@@ -119,52 +119,42 @@ function closePopupSelectors(selectors){
 }
 function defaultOk(){try{if(clickPlayBtn()){setTimeout(function(){try{var v=findVideo();if(v)MANUAL_PAUSE=v.paused;}catch(e){}},400);return true;}}catch(e){}return defaultToggle();}
 function playAll(){try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){(function(v){if(v.__tvHooked)return;v.__tvHooked=true;try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}try{v.addEventListener('canplay',function(){try{if(!MANUAL_PAUSE)v.play();}catch(e){}});}catch(e){}try{v.addEventListener('ended',function(){if(!CFG.autoNext)return;var now=Date.now();if(now-lastEndedAt<5000)return;lastEndedAt=now;nativeEvent({event:'ended'});},false);}catch(e){}attach(v);})(vs[i]);}}catch(e){}}
+function rectCenter(el){try{var r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};}catch(e){return {x:0,y:0};}}
+function firePointer(el,type,xy,bubbles){
+  try{
+    var Ctor=(type.indexOf('pointer')===0&&typeof PointerEvent==='function')?PointerEvent:MouseEvent;
+    var init={bubbles:bubbles!==false,cancelable:true,composed:true,view:window,clientX:xy.x,clientY:xy.y,screenX:xy.x,screenY:xy.y,button:0,pointerType:'mouse',isPrimary:true};
+    if(type==='mousedown'||type==='pointerdown')init.buttons=1;
+    el.dispatchEvent(new Ctor(type,init));
+    return true;
+  }catch(e){return false;}
+}
+// 通用 hover：标准 pointer/mouse 悬停事件序列，React/Vue/原生组件都通过 DOM 事件接收
+function pointerHover(el){
+  var xy=rectCenter(el);
+  firePointer(el,'pointerover',xy);firePointer(el,'pointerenter',xy,false);firePointer(el,'pointermove',xy);
+  firePointer(el,'mouseover',xy);firePointer(el,'mouseenter',xy,false);firePointer(el,'mousemove',xy);
+  return true;
+}
+// 通用 click：hover 序列 + 按下/抬起/点击（与浏览器自动化一致的输入模拟，不依赖框架内部对象）
+function pointerClick(el){
+  pointerHover(el);
+  var xy=rectCenter(el);
+  firePointer(el,'pointerdown',xy);firePointer(el,'mousedown',xy);
+  firePointer(el,'pointerup',xy);firePointer(el,'mouseup',xy);
+  firePointer(el,'click',xy);
+  var tag=(el.tagName||'').toLowerCase();
+  if(tag==='a'||tag==='area'){try{el.click();}catch(e){}}
+  return true;
+}
 function handleDom(op,args){
   if(op==='query'||op==='queryAll'){var sel=args.selector;if(!validSelector(sel))return {err:'invalid-selector'};try{if(op==='query'){var el=document.querySelector(sel);return {val:el?storeHandle(el,sel,0):null};}var els=document.querySelectorAll(sel);var out=[];for(var i=0;i<els.length;i++)out.push(storeHandle(els[i],sel,i));return {val:out};}catch(e){return {err:'invalid-selector'};}}
-  if(op==='click'){var t=targetOf(args.target);if(t.err)return t;try{t.el.click();return {val:true};}catch(e){return {err:'click-failed'};}}
+  if(op==='click'){var t=targetOf(args.target);if(t.err)return t;try{pointerClick(t.el);return {val:true};}catch(e){return {err:'click-failed'};}}
+  if(op==='hover'){var th=targetOf(args.target);if(th.err)return th;try{pointerHover(th.el);return {val:true};}catch(e){return {err:'hover-failed'};}}
   if(op==='text'){var t2=targetOf(args.target);if(t2.err)return t2;var txt='';try{txt=String(t2.el.textContent==null?'':t2.el.textContent);}catch(e){}return {val:txt};}
   if(op==='attr'){var name=String(args.name||'');if(!name||name.length>64)return {err:'invalid-attr'};var t3=targetOf(args.target);if(t3.err)return t3;var val=null;try{val=t3.el.getAttribute(name);}catch(e){}return {val:val===null?null:String(val)};}
   if(op==='wait'){var selw=String(args.selector||'');if(!validSelector(selw))return {err:'invalid-selector'};var tmo=Number(args.timeoutMs)||10000;if(tmo>30000)tmo=30000;if(waitActive>=4)return {err:'too-many-waits'};waitActive++;return new Promise(function(resolve){var started=Date.now();var timer=setInterval(function(){var el=null;try{el=document.querySelector(selw);}catch(e){}if(el){clearInterval(timer);waitActive=Math.max(0,waitActive-1);resolve({val:storeHandle(el,selw,0)});return;}if(Date.now()-started>=tmo){clearInterval(timer);waitActive=Math.max(0,waitActive-1);resolve({val:null});}},250);});}
   return {err:'unknown-op'};
-}
-function iqiyiReactProps(el){try{var ks=Object.keys(el);for(var i=0;i<ks.length;i++){if(ks[i].indexOf('__reactProps')===0)return el[ks[i]];}}catch(e){}return null;}
-function iqiyiCompatScreen(){try{return document.querySelector('[data-xplayer-control-key=bitstream]')!==null;}catch(e){return false;}}
-function iqiyiQualityItems(){
-  try{
-    var its=document.querySelectorAll('[class*=bitstreamItem_bsItem]');
-    var out=[];
-    for(var i=0;i<its.length;i++){
-      var it=its[i];
-      var r=it.getBoundingClientRect();
-      var t=(it.textContent||'').replace(/\s+/g,' ').trim().slice(0,32);
-      if(!t)continue;
-      var name=t.replace(/VIP$/,'').replace(/SDR$/,'').trim().slice(0,24)||t.slice(0,24);
-      out.push({el:it,name:name,text:t,top:r.top,bottom:r.bottom});
-    }
-    return out;
-  }catch(e){return [];}
-}
-function iqiyiPanelOpen(){
-  var items=iqiyiQualityItems();
-  for(var i=0;i<items.length;i++){if(items[i].bottom>0&&items[i].top<window.innerHeight)return true;}
-  return false;
-}
-function iqiyiClick(el){
-  try{
-    var pp=iqiyiReactProps(el);
-    if(pp){
-      var ev={currentTarget:el,target:el,nativeEvent:{clientX:0,clientY:0,preventDefault:function(){},stopPropagation:function(){}},preventDefault:function(){},stopPropagation:function(){}};
-      // 爱奇艺按钮需要先 hover（onMouseEnter）激活浮层状态，直接 onClick 不生效
-      if(typeof pp.onMouseEnter==='function'){try{pp.onMouseEnter(ev);}catch(e){}}
-      if(typeof pp.onClick==='function'){pp.onClick(ev);return true;}
-    }
-  }catch(e){}
-  try{el.click();return true;}catch(e){}
-  return false;
-}
-function iqiyiControl(){
-  return document.querySelector('[data-xplayer-control-key=bitstream] .playerButtons_resBtn__hlPR-')
-    || document.querySelector('[data-xplayer-control-key=bitstream] [data-ai-entity]');
 }
 function playerQualityList(){
   try{
@@ -189,106 +179,6 @@ function playerQualityList(){
     if(curIdx<0)curIdx=0;
     return {items:out,currentIndex:curIdx};
   }catch(e){return null;}
-}
-function iqiyiOptionName(text){
-  var t=String(text||'').replace(/\s+/g,' ').trim();
-  t=t.replace(/\s*(VIP|SDR|HDR|杜比)$/,'').replace(/\s*(VIP|SDR|HDR|杜比)/g,'').trim();
-  return t.slice(0,24)||t;
-}
-function iqiyiBuildResult(){
-  try{
-    var ctl=iqiyiControl();
-    var items=iqiyiQualityItems();
-    var curName=ctl?(ctl.textContent||'').trim():'';
-    if(!items.length)return null;
-    var out=[];
-    for(var i=0;i<items.length;i++){
-      var t=items[i].text||'';
-      var nm=iqiyiOptionName(t);
-      if(!nm)continue;
-      var val=0;
-      var m=t.match(/([0-9]{3,4})P/);
-      if(m)val=parseInt(m[1],10)||0;
-      out.push({name:nm,qn:val,text:t});
-    }
-    if(!out.length)return null;
-    var cur=0,nc=(curName||'').replace(/\s+/g,''),found=false;
-    for(var a=0;a<out.length;a++){if(out[a].name.replace(/\s+/g,'')===nc){cur=a;found=true;break;}}
-    if(!found&&nc){
-      for(var b=0;b<out.length;b++){var tt=(out[b].text||'').replace(/\s+/g,'');if(tt.indexOf(nc)>=0){cur=b;break;}}
-    }
-    var finalOut=out.map(function(o){return {name:o.name,qn:o.qn};});
-    return {items:finalOut,currentIndex:cur};
-  }catch(e){return null;}
-}
-function iqiyiEnsurePanel(cb,attempt){
-  attempt=attempt||0;
-  try{
-    var r=iqiyiBuildResult();
-    if(r){cb(r);return;}
-    var ctl=iqiyiControl();
-    if(!ctl){cb(null);return;}
-    if(attempt===0||attempt===2||attempt===4){iqiyiClick(ctl);}
-    if(attempt>=6){cb(null);return;}
-    setTimeout(function(){iqiyiEnsurePanel(cb,attempt+1);},250);
-  }catch(e){cb(null);}
-}
-function iqiyiSetQualityAsync(qn,cb){
-  try{
-    var items=iqiyiQualityItems();
-    if(!items.length){
-      var ctl=iqiyiControl();
-      if(!ctl){cb({err:'no-iqiyi-control'});return;}
-      iqiyiClick(ctl);
-      setTimeout(function(){
-        var its=iqiyiQualityItems();
-        doIqiyiPick(its,qn,cb);
-      },600);
-      return;
-    }
-    doIqiyiPick(items,qn,cb);
-  }catch(e){cb({err:'quality-failed'});}
-}
-function doIqiyiPick(items,qn,cb){
-  try{
-    var idx=-1;
-    if(typeof qn==='string'&&isNaN(Number(qn))){
-      for(var j=0;j<items.length;j++){if(iqiyiOptionName(items[j].text)===qn||items[j].text===qn){idx=j;break;}}
-    }else{
-      var n=Number(qn)||0;
-      if(n>=100){
-        for(var k=0;k<items.length;k++){if((items[k].text||'').indexOf(n+'P')>=0){idx=k;break;}}
-      }
-      if(idx<0&&n>=0&&n<items.length)idx=n;
-    }
-    if(idx<0||idx>=items.length){cb({err:'invalid-qn'});return;}
-    iqiyiClick(items[idx].el);
-    cb({val:true});
-  }catch(e){cb({err:'quality-failed'});}
-}
-function handlePlayerAsync(op,args,callId){
-  if(op==='qualities'){
-    var r=playerQualityList();
-    if(r){finish(callId,{val:r});return true;}
-    if(iqiyiCompatScreen()){
-      iqiyiEnsurePanel(function(res){
-        if(res)finish(callId,{val:res});
-        else finish(callId,{err:'no-player-quality'});
-      });
-      return true;
-    }
-    return false;
-  }
-  if(op==='setQuality'){
-    var pl=window.player;
-    if(pl&&typeof pl.changeQuality==='function')return false;
-    if(iqiyiCompatScreen()){
-      iqiyiSetQualityAsync(args.qn,function(res){finish(callId,res);});
-      return true;
-    }
-    return false;
-  }
-  return false;
 }
 function handlePlayer(op,args){
   if(op==='qualities'){
@@ -365,9 +255,9 @@ window.__tvPageAgent={
     var args={};try{args=JSON.parse(argsJson||'{}')||{};}catch(e){}
     op=String(op||'');
     try{
-      if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
+      if(op==='dom.query'||op==='dom.queryAll'||op==='dom.click'||op==='dom.hover'||op==='dom.text'||op==='dom.attr'||op==='dom.wait'){var r=handleDom(op.substring(4),args);if(r&&r.then)r.then(function(x){finish(callId,x);});else finish(callId,r);return;}
       if(op==='video.get'||op==='video.play'||op==='video.pause'||op==='video.seek'||op==='video.subscribe'||op==='video.fullscreen'){finish(callId,handleVideo(op.substring(6),args));return;}
-      if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){var psub=op.substring(7);if(!handlePlayerAsync(psub,args,callId)){finish(callId,handlePlayer(psub,args));}return;}
+      if(op==='player.qualities'||op==='player.setQuality'||op==='player.qualityState'){finish(callId,handlePlayer(op.substring(7),args));return;}
       if(op==='debug.eval'){
         try{
           var src=String(args.js||'');

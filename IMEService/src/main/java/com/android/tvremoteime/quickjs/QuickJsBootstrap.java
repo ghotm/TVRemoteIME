@@ -76,6 +76,7 @@ function makeCtx(env){
     query:function(sel){ return hc('dom.query',{selector:sel}).then(unwrap); },
     queryAll:function(sel){ return hc('dom.queryAll',{selector:sel}).then(unwrap); },
     click:function(target){ return hc('dom.click',{target:target}).then(unwrap); },
+    hover:function(target){ return hc('dom.hover',{target:target}).then(unwrap); },
     text:function(target){ return hc('dom.text',{target:target}).then(unwrap); },
     attr:function(target,name){ return hc('dom.attr',{target:target,name:name}).then(unwrap); },
     wait:function(sel,timeoutMs){ return hc('dom.wait',{selector:sel,timeoutMs:timeoutMs}).then(unwrap); }

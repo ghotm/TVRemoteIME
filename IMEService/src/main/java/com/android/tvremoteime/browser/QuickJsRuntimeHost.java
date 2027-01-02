@@ -977,6 +977,7 @@ public final class QuickJsRuntimeHost implements PageAgentBridge {
         if ("dom.query".equals(m)) return pageTool(entry, "dom.query", args);
         if ("dom.queryAll".equals(m)) return pageTool(entry, "dom.queryAll", args);
         if ("dom.click".equals(m)) return pageTool(entry, "dom.click", args);
+        if ("dom.hover".equals(m)) return pageTool(entry, "dom.hover", args);
         if ("dom.text".equals(m)) return pageTool(entry, "dom.text", args);
         if ("dom.attr".equals(m)) return pageTool(entry, "dom.attr", args);
         if ("dom.wait".equals(m)) return pageTool(entry, "dom.wait", args);
